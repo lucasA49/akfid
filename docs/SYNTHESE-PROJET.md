@@ -1,7 +1,7 @@
 # Synthèse du projet — AKFID, carte de fidélité Wallet (SaaS)
 
 > Document de référence du projet. À mettre à jour à chaque décision importante.
-> Dernière mise à jour : 18 décembre 2026 (phase 1 : plafond par vendeur, double vérification, e-mails, super-admin, guide iPhone).
+> Dernière mise à jour : 18 décembre 2026 (phase 2 : chiffrement par commerce, RGPD en libre-service, offres, statistiques).
 
 ---
 
@@ -48,6 +48,11 @@
 | 18/12/2026 | Double vérification **obligatoire pour les gérants en ligne** (https), facultative en local ; **toujours obligatoire pour le super-admin** ; facultative pour les vendeurs | protéger les données des clients sans gêner le développement |
 | 18/12/2026 | Comptes super-admin créés **uniquement en ligne de commande** (`npm run admin`) ; le super-admin peut réinitialiser la double vérification d'un gérant qui a perdu son téléphone | aucun formulaire web ne permet de devenir admin |
 | 18/12/2026 | E-mails par **Brevo** (gratuit jusqu'à 300 e-mails/jour) ; **résumé quotidien au gérant reporté** | l'alerte à l'écran suffit pour commencer |
+| 18/12/2026 | **Téléphone et e-mail des clients chiffrés**, une clé par commerce dérivée d'une clé maître (`DATA_KEY`) gardée hors de la base ; le prénom reste en clair | une copie volée de la base ne montre aucune coordonnée ; le prénom sert à chercher et à afficher. Contrepartie : on ne cherche plus un téléphone ou un e-mail que **complet** |
+| 18/12/2026 | **Offres envoyées seulement aux clients qui l'ont accepté** (case à l'inscription), **une par 24 h au plus**, notification Wallet + e-mail (250 e-mails max par offre) | consentement obligatoire (RGPD) ; ne pas lasser les clients ; rester dans le gratuit de Brevo (300/jour) |
+| 18/12/2026 | **Conservation : carte supprimée après 3 ans sans passage**, durée fixée dans la base | recommandation de la CNIL pour les données clients |
+| 18/12/2026 | Le client exporte ses données, refuse les offres ou **supprime sa carte lui-même** depuis sa carte ; le gérant peut aussi supprimer un client et exporter la liste (Excel) | droits d'accès, d'opposition et d'effacement sans intervention du fondateur |
+| 18/12/2026 | Onglet **Affiche remplacé par Offres** dans la barre du bas (l'affiche reste dans Réglages et sur l'accueil) | l'affiche ne s'imprime qu'une fois, les offres servent souvent |
 | 18/12/2026 | Tables du super-admin **sans `merchant_id`** : verrou activé sans aucune règle, donc invisibles pour l'application ; on n'y accède que par des fonctions dédiées qui exigent une session admin vérifiée | elles n'appartiennent à aucun commerce |
 
 ---
@@ -210,8 +215,8 @@ Code dans le dossier `akfid`. Pour le lancer, voir le [README](../README.md).
 Le fondateur est **sous-traitant** des commerçants. Il faut donc :
 - un contrat de sous-traitance (DPA) dans les CGV ;
 - un registre des traitements ;
-- une durée de conservation (par exemple, suppression des cartes inactives après 3 ans) ;
-- l'export et la suppression des données d'un client ;
+- une durée de conservation : cartes supprimées après 3 ans sans passage (fait le 18/12/2026) ;
+- l'export et la suppression des données d'un client (fait le 18/12/2026 : en libre-service sur la carte, et par le gérant) ;
 - une procédure en cas de fuite : notification à la CNIL sous 72 h.
 
 ---
@@ -238,10 +243,10 @@ Le fondateur est **sous-traitant** des commerçants. Il faut donc :
 
 ### Phase 2 : de 10 à 30 commerçants
 - [ ] Compte Apple Developer (99 €/an) et cartes Apple Wallet en production
-- [ ] Chiffrement des données par commerce
-- [ ] Export et suppression RGPD en libre-service
-- [ ] Campagnes de notifications (offres envoyées à tous les clients)
-- [ ] Statistiques avancées et relance des clients inactifs
+- [x] Chiffrement des données par commerce — 18/12/2026 (téléphone et e-mail des clients)
+- [x] Export et suppression RGPD en libre-service — 18/12/2026 (+ suppression automatique après 3 ans sans passage)
+- [x] Campagnes de notifications (offres envoyées à tous les clients) — 18/12/2026 (à vérifier sur de vrais téléphones quand Apple et Google seront activés)
+- [x] Statistiques avancées et relance des clients inactifs — 18/12/2026
 
 ### Phase 3 : quand les commerçants la demandent
 - [ ] App commerçant en **React Native + Expo** : scan rapide, fonctionnement sans réseau, notifications

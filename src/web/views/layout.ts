@@ -49,7 +49,7 @@ export interface Viewer {
 }
 
 /** Onglet de la barre de navigation à mettre en avant. */
-export type Tab = 'clients' | 'scanner' | 'affiche' | 'equipe' | 'reglages';
+export type Tab = 'clients' | 'scanner' | 'offres' | 'equipe' | 'reglages';
 
 /** Champ caché anti-falsification, obligatoire dans chaque formulaire de l'espace commerçant. */
 export const csrfField = (viewer: Viewer) => `<input type="hidden" name="_csrf" value="${esc(viewer.csrf)}">`;
@@ -76,7 +76,7 @@ function tabBar(viewer: Viewer, active: Tab | undefined): string {
   const items = gerant
     ? [
         tab('clients', '/espace', 'users', 'Clients'),
-        tab('affiche', '/espace/affiche', 'printer', 'Affiche'),
+        tab('offres', '/espace/offres', 'megaphone', 'Offres'),
         scanner,
         tab('equipe', '/espace/equipe', 'team', 'Équipe'),
         tab('reglages', '/espace/reglages', 'settings', 'Réglages'),

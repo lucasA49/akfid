@@ -5,6 +5,8 @@ export interface CardState {
   points: number;
   rewardPoints: number;
   rewardLabel: string;
+  /** Offre en cours (null : aucune ; absente : inchangée). */
+  offer?: { title: string; body: string } | null;
 }
 
 const listeners = new Map<string, Set<Response>>(); // lien de carte -> pages ouvertes

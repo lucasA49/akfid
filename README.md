@@ -43,7 +43,7 @@ Pour voir la mise à jour en direct : ouvrez la carte d'un client dans un onglet
 
 | Commande | Rôle |
 |---|---|
-| `npm test` | lance les 65 tests automatiques (isolation entre commerces, parcours complet, Wallet, sécurité des comptes, super-admin) |
+| `npm test` | lance les 82 tests automatiques (isolation entre commerces, parcours complet, Wallet, sécurité des comptes, super-admin, chiffrement, RGPD, offres) |
 | `npm run admin -- vous@exemple.fr` | crée votre compte **super-admin** (ou le réinitialise) ; le mot de passe est tiré au hasard et affiché une seule fois. Arrêtez le site avant (base locale) |
 | `npm run typecheck` | vérifie le code TypeScript sans le lancer |
 | `npm run build` puis `npm start` | version de production (compilée dans `dist/`) |
@@ -62,6 +62,10 @@ Les données locales sont dans `data/pgdata`. Pour repartir de zéro, arrêtez l
 | `/espace/equipe` | gérant | créer / désactiver les comptes vendeurs |
 | `/espace/reglages` | gérant | nom, couleurs, logo, récompense, **plafond de points par vendeur et par jour** |
 | `/espace/securite` | gérant, vendeur | mon compte : double vérification, confirmation de l'e-mail |
+| `/espace/offres` | gérant | envoyer une offre aux clients qui l'acceptent (tous, ou ceux qui ne viennent plus) |
+| `/espace/statistiques` | gérant | passages par jour, clients absents, équipe, meilleurs clients |
+| `/espace/export/clients.csv` | gérant | export Excel de tous les clients |
+| `/carte/:lien-secret/mes-donnees` | client | télécharger ses données ; la carte permet aussi de refuser les offres et de se supprimer |
 | `/mot-de-passe-oublie` | commerçant | recevoir un lien pour changer son mot de passe |
 | `/admin` | super-admin | commerces (activer, suspendre), chiffres, état des services, journal |
 | `/sante` | surveillance | répond `{"ok":true}` si le site et la base fonctionnent |
@@ -128,6 +132,7 @@ Au premier démarrage, les migrations créent le rôle limité `akfid_app`. Il f
 
 | Service | Pour quoi | Coût | Variables |
 |---|---|---|---|
+| **Clé de chiffrement** | chiffrer le téléphone et l'e-mail des clients (une clé par commerce en est dérivée) | 0 € | `DATA_KEY` (voir `.env.example` pour la créer) |
 | **Brevo** | e-mails (mot de passe oublié, confirmation d'adresse) | gratuit jusqu'à 300 e-mails/jour | `BREVO_API_KEY`, `MAIL_FROM`, `MAIL_FROM_NAME` |
 | **Cloudflare Turnstile** | bloquer les robots sur l'inscription, la connexion et l'inscription des clients | gratuit | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` |
 | **Cloudflare Access** | protéger `/admin` : il faut prouver son identité avant même de voir la page | gratuit jusqu'à 50 personnes | se règle dans Cloudflare (règle sur le chemin `/admin*`), rien dans le code |

@@ -199,3 +199,40 @@ describe('Google Wallet', () => {
     assert.match(body.textModulesData[0].body, /Encore 3 points/);
   });
 });
+
+describe('Offres dans Apple Wallet et Google Wallet', () => {
+  test("l'offre apparaît sur la carte Apple (avec notification) et Google reçoit un message", async () => {
+    const slug = /\/c\/([a-z0-9-]+)/.exec((await gerant.get('/espace')).body)?.[1] ?? '';
+    const enrolled = await browser(server.base, '10.1.0.9').post(`/c/${slug}`, { first_name: 'Inès', phone: '0698765432', marketing: '1' });
+    const offerToken = enrolled.location.split('/').pop() ?? '';
+    googleCalls.length = 0;
+
+    const page = await gerant.get('/espace/offres');
+    const res = await gerant.post('/espace/offres', {
+      _csrf: csrfOf(page.body),
+      title: 'Croissant offert',
+      body: 'Un croissant offert pour tout achat ce samedi.',
+      target: 'tous',
+      days: '7',
+    });
+    assert.match(res.location, /msg=offre&n=1$/, 'Nina n’a pas accepté les offres : seule Inès est concernée');
+    const { deliveriesDone } = await import('../src/services/campaigns.js');
+    await deliveriesDone();
+
+    const message = googleCalls.find((c) => c.url.endsWith('/addMessage'));
+    assert.ok(message, 'un message Google Wallet est envoyé');
+    assert.ok(message.url.includes(`client-${offerToken}`));
+    const sent = JSON.parse(message.body);
+    assert.equal(sent.message.messageType, 'TEXT_AND_NOTIFY');
+    assert.equal(sent.message.header, 'Croissant offert');
+    assert.ok(!googleCalls.some((c) => c.url.includes(`client-${token}`) && c.url.endsWith('/addMessage')));
+
+    const zip = Buffer.from(await (await realFetch(`${server.base}/carte/${offerToken}/apple.pkpass`)).arrayBuffer());
+    const pass = JSON.parse(readZipEntry(zip, 'pass.json'));
+    const info = pass.storeCard.auxiliaryFields.find((f: { key: string }) => f.key === 'info');
+    assert.equal(info.label, 'OFFRE');
+    assert.equal(info.value, 'Croissant offert');
+    assert.equal(info.changeMessage, '%@', 'l’iPhone affiche une notification');
+    assert.ok(pass.storeCard.backFields.some((f: { value: string }) => /croissant offert pour tout achat/.test(f.value)));
+  });
+});

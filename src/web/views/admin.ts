@@ -153,6 +153,13 @@ const ACTION_LABELS: Record<string, string> = {
   'securite.2fa_activation': 'Double vérification activée',
   'securite.2fa_desactivation': 'Double vérification désactivée',
   'admin.connexion': 'Connexion super-admin',
+  'offre.envoi': 'Offre envoyée',
+  'offre.arret': 'Offre arrêtée',
+  'export.clients': 'Export des clients',
+  'client.suppression': 'Carte supprimée (RGPD)',
+  'client.offres_acceptees': 'Client : offres acceptées',
+  'client.offres_refusees': 'Client : offres refusées',
+  'rgpd.purge': 'Cartes inactives supprimées (3 ans)',
   'admin.statut': 'Statut changé par l’admin',
   'admin.reinitialisation_2fa': 'Double vérification réinitialisée par l’admin',
 };

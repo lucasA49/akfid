@@ -1,5 +1,7 @@
 // Pages de l'espace commerçant (gérant et vendeurs).
 import type { Customer, HistoryEntry, MerchantStats, Staff, StaffToday } from '../../repo/types.js';
+import type { Campaign } from '../../repo/campaigns.js';
+import type { Insights } from '../../repo/stats.js';
 import { formatSecret } from '../../lib/totp.js';
 import { icon } from './icons.js';
 import {
@@ -83,6 +85,7 @@ export function dashboardPage(options: {
         <div class="stat">${icon('trending', 'ico stat-ico')}<b class="num">${stats.points_today}</b><small>points aujourd’hui</small></div>
         <div class="stat">${icon('gift', 'ico stat-ico')}<b class="num">${stats.rewards}</b><small>récompenses</small></div>
       </section>
+      ${viewer.role === 'gerant' ? `<a class="stats-link" href="/espace/statistiques">${icon('chart', 'ico sm')}Voir les statistiques détaillées${icon('chevron', 'ico sm')}</a>` : ''}
       <a class="scan-cta" href="/espace/scanner">
         <span class="scan-cta-ico">${icon('scan')}</span>
         <span><b>Scanner une carte</b><small>Ajoutez des points en 2 secondes</small></span>
@@ -233,7 +236,21 @@ export function customerPage(options: {
                 .join('')}</ul>`
             : '<p class="muted small">Aucun mouvement pour l’instant.</p>'
         }
-      </section>`,
+      </section>
+      ${
+        viewer.role === 'gerant'
+          ? `<details class="danger-zone">
+        <summary>${icon('trash', 'ico sm')}Supprimer ce client</summary>
+        <p class="muted small">À faire si le client vous le demande (RGPD). La carte, son solde et tout son historique
+        sont effacés définitivement ; la carte ne fonctionne plus sur son téléphone.</p>
+        <form method="post" action="/espace/client/${esc(customer.id)}/supprimer" class="form">
+          ${csrf}
+          <label class="check"><input type="checkbox" name="confirm" value="1" required> Je confirme la suppression définitive</label>
+          <button class="btn ghost-danger block">${icon('trash')}Supprimer définitivement</button>
+        </form>
+      </details>`
+          : ''
+      }`,
   });
 }
 
@@ -337,7 +354,18 @@ export function settingsPage(viewer: Viewer, flash: Flash | null): string {
         <div class="sticky-action">
           <button class="btn primary block big">${icon('check')}Enregistrer</button>
         </div>
-      </form>`,
+      </form>
+      <section class="card">
+        <div class="card-title">${icon('printer')}<h2>Affiche QR</h2></div>
+        <p class="muted small">À poser près de la caisse : vos clients la scannent pour créer leur carte.</p>
+        <a class="btn block" href="/espace/affiche">${icon('printer')}Voir et imprimer l’affiche</a>
+      </section>
+      <section class="card">
+        <div class="card-title">${icon('lock')}<h2>Vos données</h2></div>
+        <p class="muted small">Le téléphone et l’e-mail de vos clients sont chiffrés avec une clé propre à votre commerce.
+        Une carte sans passage depuis 3 ans est supprimée automatiquement (RGPD).</p>
+        <a class="btn block" href="/espace/export/clients.csv" download>${icon('download')}Exporter mes clients (Excel)</a>
+      </section>`,
   });
 }
 
@@ -388,7 +416,6 @@ export function posterPage(viewer: Viewer, qrSvg: string, enrollUrl: string): st
   return layout({
     title: `Affiche · ${merchant.name}`,
     viewer,
-    active: 'affiche',
     bodyClass: 'poster-body',
     body: `<header class="page-head no-print"><h1>Affiche QR</h1>
         <p class="muted small">Imprimez-la et posez-la près de la caisse. Vos clients la scannent pour créer leur carte.</p></header>
@@ -461,6 +488,198 @@ export function securityPage(
             ? `<p class="status ok">${icon('check')}<span>Adresse confirmée.</span></p>`
             : `<p class="muted small">Pas encore confirmée. Elle sert à recevoir un lien si vous oubliez votre mot de passe.</p>
                <form method="post" action="/espace/securite/email">${csrf}<button class="btn block">${icon('mail')}Renvoyer l’e-mail</button></form>`
+        }
+      </section>`,
+  });
+}
+
+// ---------- Offres ----------
+
+const TARGET_LABEL = (c: Campaign) =>
+  c.target === 'tous' ? 'Tous les clients qui acceptent les offres' : `Clients absents depuis ${c.inactive_days} jours`;
+
+export function offersPage(options: {
+  viewer: Viewer;
+  flash: Flash | null;
+  audience: { optin: number; total: number; inactive: Record<number, number> };
+  campaigns: Campaign[];
+  nextAt: Date | null;
+  values?: { title?: string; body?: string; target?: string; inactive_days?: number | null; days?: number };
+}): string {
+  const { viewer, audience } = options;
+  const csrf = csrfField(viewer);
+  const v = options.values ?? {};
+  const target = v.target ?? 'tous';
+  const now = Date.now();
+  const history = options.campaigns.length
+    ? `<ul class="list offers">${options.campaigns
+        .map((c) => {
+          const live = new Date(c.ends_at).getTime() > now;
+          return `<li class="list-row offer-row">
+            <span class="list-main"><b>${esc(c.title)}</b>
+              <small>${esc(dateFr(c.created_at))} · ${esc(TARGET_LABEL(c))}</small>
+              <small>${plural(c.recipients, 'carte')}${c.emails ? ` · ${plural(c.emails, 'e-mail')}` : ''} ·
+                ${live ? `jusqu’au ${esc(dateFr(c.ends_at))}` : 'terminée'}</small></span>
+            ${
+              live
+                ? `<form method="post" action="/espace/offres/${esc(c.id)}/arreter">${csrf}<button class="btn small">Arrêter</button></form>`
+                : '<span class="badge">Terminée</span>'
+            }</li>`;
+        })
+        .join('')}</ul>`
+    : '<p class="muted small">Aucune offre envoyée pour l’instant.</p>';
+
+  const radio = (value: string, label: string, hint: string) =>
+    `<label class="choice"><input type="radio" name="target" value="${value}"${target === value ? ' checked' : ''}>
+      <span><b>${label}</b><small>${hint}</small></span></label>`;
+  const select = (name: string, values: number[], current: number | null | undefined, unit: string) =>
+    `<select name="${name}">${values
+      .map((n) => `<option value="${n}"${current === n ? ' selected' : ''}>${n} ${unit}</option>`)
+      .join('')}</select>`;
+
+  const form =
+    options.nextAt && options.nextAt.getTime() > now
+      ? `<p class="status">${icon('clock')}<span>Une offre par jour au maximum, pour ne pas lasser vos clients.
+          Prochain envoi possible le ${esc(dateFr(options.nextAt))}.</span></p>`
+      : audience.optin === 0
+        ? `<p class="status">${icon('alert')}<span>Aucun client n’a encore accepté de recevoir vos offres
+            (case cochée à l’inscription). Vous pourrez en envoyer dès qu’il y en aura.</span></p>`
+        : `<form method="post" action="/espace/offres" class="form">
+          ${csrf}
+          <label class="field">Titre (visible sur la carte)
+            <input name="title" required maxlength="40" value="${esc(v.title)}" placeholder="Double points ce week-end"></label>
+          <label class="field">Message
+            <textarea name="body" required maxlength="200" rows="3" placeholder="Vos points comptent double samedi et dimanche !">${esc(v.body)}</textarea></label>
+          <fieldset class="field"><legend>À qui ?</legend>
+            ${radio('tous', `Tous (${plural(audience.optin, 'client')})`, 'Ceux qui ont accepté de recevoir vos offres')}
+            ${radio('inactifs', 'Les clients qui ne viennent plus', 'Pour les faire revenir : une petite attention')}
+            <label class="field inline">Absents depuis ${select('inactive_days', [30, 60, 90], v.inactive_days ?? 60, 'jours')}</label>
+            <p class="muted tiny">Absents depuis 30 jours : ${audience.inactive[30]} · 60 jours : ${audience.inactive[60]} · 90 jours : ${audience.inactive[90]}</p>
+          </fieldset>
+          <label class="field">Durée de l’offre ${select('days', [7, 14, 30], v.days ?? 7, 'jours')}</label>
+          <button class="btn primary block big">${icon('megaphone')}Envoyer l’offre</button>
+        </form>`;
+
+  return layout({
+    title: 'Offres',
+    viewer,
+    active: 'offres',
+    body: `<header class="page-head"><h1>Offres</h1>
+        <p class="muted small">L’offre s’affiche sur la carte de vos clients. Ceux qui ont la carte dans Apple Wallet ou
+        Google Wallet reçoivent une notification, et ceux qui ont donné leur e-mail reçoivent un e-mail.</p></header>
+      ${flashBox(options.flash)}
+      <section class="card">
+        <div class="card-title">${icon('megaphone')}<h2>Nouvelle offre</h2></div>
+        <p class="muted small">${plural(audience.optin, 'client')} sur ${audience.total} ${audience.optin > 1 ? 'acceptent' : 'accepte'} vos offres.
+        Les autres ne reçoivent rien (c’est la loi : il faut leur accord).</p>
+        ${form}
+      </section>
+      <section class="card">
+        <div class="card-title">${icon('clock')}<h2>Offres envoyées</h2></div>
+        ${history}
+      </section>`,
+  });
+}
+
+// ---------- Statistiques ----------
+
+/** Graphique en barres (une seule série : les passages par jour), dessiné en SVG côté serveur. */
+function dailyChart(daily: Insights['daily']): string {
+  const W = 340;
+  const H = 150;
+  const top = 18;
+  const bottom = 22;
+  const max = Math.max(1, ...daily.map((d) => d.visits));
+  const step = W / daily.length;
+  const barW = Math.max(3, step - 2); // 2 px d'écart entre les barres
+  const plotH = H - top - bottom;
+  const peak = daily.reduce((best, d, i) => (d.visits > (daily[best]?.visits ?? -1) ? i : best), 0);
+  const fmt = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  const bars = daily
+    .map((d, i) => {
+      const h = d.visits ? Math.max(3, (d.visits / max) * plotH) : 0;
+      const x = i * step + (step - barW) / 2;
+      const y = top + plotH - h;
+      const label = `${fmt(d.day)} : ${plural(d.visits, 'passage')}, ${plural(d.points, 'point')}`;
+      // Zone de survol plus large que la barre, avec une bulle d'information (title).
+      return `<g class="bar"><title>${esc(label)}</title>
+        <rect class="hit" x="${(i * step).toFixed(1)}" y="${top}" width="${step.toFixed(1)}" height="${plotH}"/>
+        ${h ? `<path class="mark" d="M${x.toFixed(1)},${(top + plotH).toFixed(1)}v${(-(h - Math.min(4, h / 2))).toFixed(1)}q0,-${Math.min(4, h / 2).toFixed(1)} ${Math.min(4, h / 2).toFixed(1)},-${Math.min(4, h / 2).toFixed(1)}h${(barW - 2 * Math.min(4, h / 2)).toFixed(1)}q${Math.min(4, h / 2).toFixed(1)},0 ${Math.min(4, h / 2).toFixed(1)},${Math.min(4, h / 2).toFixed(1)}v${(h - Math.min(4, h / 2)).toFixed(1)}z"/>` : ''}
+        ${i === peak && d.visits ? `<text class="peak" x="${(x + barW / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle">${d.visits}</text>` : ''}
+      </g>`;
+    })
+    .join('');
+  const first = daily[0];
+  const last = daily[daily.length - 1];
+  const total = daily.reduce((s, d) => s + d.visits, 0);
+  return `<figure class="chart">
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Passages par jour sur 30 jours : ${total} au total, maximum ${max} en un jour">
+      <line class="axis" x1="0" x2="${W}" y1="${top + plotH + 0.5}" y2="${top + plotH + 0.5}"/>
+      ${bars}
+      <text class="tick" x="0" y="${H - 6}">${first ? esc(fmt(first.day)) : ''}</text>
+      <text class="tick" x="${W}" y="${H - 6}" text-anchor="end">${last ? 'Aujourd’hui' : ''}</text>
+    </svg>
+    <details class="table-view"><summary>Voir le tableau</summary>
+      <table><thead><tr><th>Jour</th><th>Passages</th><th>Points</th></tr></thead><tbody>${[...daily]
+        .reverse()
+        .map((d) => `<tr><td>${esc(fmt(d.day))}</td><td class="num">${d.visits}</td><td class="num">${d.points}</td></tr>`)
+        .join('')}</tbody></table>
+    </details>
+  </figure>`;
+}
+
+export function statsPage(viewer: Viewer, data: Insights): string {
+  const pct = (part: number, total: number) => (total ? `${Math.round((part / total) * 100)} %` : '—');
+  const tile = (value: string | number, label: string, hint?: string) =>
+    `<div class="stat"><b class="num">${value}</b><small>${label}</small>${hint ? `<small class="hint">${hint}</small>` : ''}</div>`;
+  const inactive60 = data.inactive.find((i) => i.days === 60)?.count ?? 0;
+  return layout({
+    title: 'Statistiques',
+    viewer,
+    body: `<a class="back" href="/espace">${icon('back')}Clients</a>
+      <header class="page-head"><h1>Statistiques</h1><p class="muted small">Les 30 derniers jours.</p></header>
+      <section class="stats stats-grid">
+        ${tile(data.visits, 'passages')}
+        ${tile(data.activeCustomers, 'clients venus')}
+        ${tile(data.newCustomers, 'nouveaux clients')}
+        ${tile(data.points, 'points donnés')}
+        ${tile(data.rewards, 'récompenses')}
+        ${tile(pct(data.returning, data.customers), 'reviennent', `${data.returning} sur ${data.customers}`)}
+      </section>
+      <section class="card">
+        <div class="card-title">${icon('chart')}<h2>Passages par jour</h2></div>
+        ${dailyChart(data.daily)}
+      </section>
+      <section class="card">
+        <div class="card-title">${icon('clock')}<h2>Clients qui ne viennent plus</h2></div>
+        <ul class="kv-list">${data.inactive
+          .map((i) => `<li><span>Absents depuis ${i.days} jours</span><b class="num">${i.count}</b></li>`)
+          .join('')}</ul>
+        ${
+          inactive60
+            ? `<a class="btn primary block" href="/espace/offres?cible=inactifs">${icon('megaphone')}Relancer les clients absents</a>
+               <p class="muted tiny">Seuls ceux qui ont accepté vos offres (${data.optin} au total) les recevront.</p>`
+            : '<p class="muted small">Personne n’est absent depuis 60 jours : bravo !</p>'
+        }
+      </section>
+      <section class="card">
+        <div class="card-title">${icon('team')}<h2>Équipe</h2></div>
+        <ul class="kv-list">${data.team
+          .map((t) => `<li><span>${esc(t.name)}</span><span class="muted small">${plural(t.visits, 'passage')} ·</span><b class="num">${t.points} pts</b></li>`)
+          .join('')}</ul>
+      </section>
+      <section class="card">
+        <div class="card-title">${icon('star')}<h2>Meilleurs clients</h2></div>
+        ${
+          data.top.length
+            ? `<ul class="list">${data.top
+                .map(
+                  (c) => `<li><a class="list-row" href="/espace/client/${esc(c.id)}">${avatar(c.first_name)}
+                  <span class="list-main"><b>${esc(c.first_name)}</b><small>${esc(c.code)}</small></span>
+                  <span class="muted small">${plural(c.visits, 'passage')}</span>${icon('chevron', 'ico chevron')}</a></li>`,
+                )
+                .join('')}</ul>`
+            : '<p class="muted small">Pas encore de passage ce mois-ci.</p>'
         }
       </section>`,
   });

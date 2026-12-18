@@ -27,6 +27,8 @@ export interface Customer {
   phone: string | null;
   email: string | null;
   marketing_optin: boolean;
+  /** Offre en cours affichée sur la carte (null : aucune). */
+  campaign_id: string | null;
   points: number;
   updated_at: Date;
   created_at: Date;

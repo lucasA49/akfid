@@ -1,5 +1,6 @@
 // Retrouver une carte à partir de son lien secret (page client, Apple Wallet, Google Wallet).
 import { withTenant, withoutTenant } from '../db/index.js';
+import { activeOffer, type Offer } from '../repo/campaigns.js';
 import { getCustomerByToken } from '../repo/customers.js';
 import { getLogo, getMerchant } from '../repo/merchants.js';
 import type { Customer, Merchant } from '../repo/types.js';
@@ -8,6 +9,8 @@ export interface Card {
   merchant: Merchant;
   customer: Customer;
   logo: Buffer | null;
+  /** Offre en cours affichée sur la carte. */
+  offer: Offer | null;
 }
 
 const TOKEN_FORMAT = /^[A-Za-z0-9_-]{16,64}$/;
@@ -28,7 +31,12 @@ export async function loadCard(token: string, withLogo = false): Promise<Card | 
     const customer = await getCustomerByToken(tx, token);
     if (!customer) return null;
     const merchant = await getMerchant(tx);
-    return { customer, merchant, logo: withLogo && merchant.has_logo ? await getLogo(tx) : null };
+    return {
+      customer,
+      merchant,
+      logo: withLogo && merchant.has_logo ? await getLogo(tx) : null,
+      offer: await activeOffer(tx, customer.campaign_id),
+    };
   });
 }
 

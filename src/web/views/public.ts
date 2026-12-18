@@ -2,7 +2,8 @@
 import type { Customer, Merchant } from '../../repo/types.js';
 import { icon, type IconName } from './icons.js';
 import { turnstileField } from '../../lib/turnstile.js';
-import { APP_NAME, esc, flashBox, initial, layout, script, walletCard } from './layout.js';
+import type { Offer } from '../../repo/campaigns.js';
+import { APP_NAME, dateFr, esc, flashBox, initial, layout, script, walletCard } from './layout.js';
 
 const brand = () =>
   `<a class="site-brand" href="/"><span class="brand-mark" aria-hidden="true">${icon('wallet', 'ico sm')}</span>${esc(APP_NAME)}</a>`;
@@ -211,8 +212,11 @@ export function cardPage(options: {
   qrSvg: string;
   apple: boolean;
   google: boolean;
+  offer?: Offer | null;
+  flash?: string | null;
 }): string {
-  const { merchant, customer } = options;
+  const { merchant, customer, offer } = options;
+  const base = `/carte/${esc(customer.token)}`;
   const walletButtons = [
     options.apple &&
       `<a class="btn wallet" href="/carte/${esc(customer.token)}/apple.pkpass">${icon('wallet')}Ajouter à Apple Wallet</a>`,
@@ -232,6 +236,12 @@ export function cardPage(options: {
     },
     body: `<section class="card-page" style="--brand:${esc(merchant.color)}">
         <p class="card-hello">Bonjour ${esc(customer.first_name)}</p>
+        ${flashBox(options.flash ? { type: 'ok', text: options.flash } : null)}
+        <div class="offer-banner" data-offer${offer ? '' : ' hidden'}>
+          <span class="offer-ico">${icon('megaphone')}</span>
+          <span><b data-offer-title>${esc(offer?.title)}</b><span data-offer-body>${esc(offer?.body)}</span>
+          ${offer ? `<small>Jusqu’au ${esc(dateFr(offer.ends_at))}</small>` : ''}</span>
+        </div>
         ${walletCard(merchant, customer)}
         <div class="wallet-buttons">
           ${walletButtons.join('')}
@@ -264,7 +274,41 @@ export function cardPage(options: {
           <div class="qr">${options.qrSvg}</div>
           <p class="code big">${esc(customer.code)}</p>
         </div>
+        <details class="card my-data">
+          <summary>${icon('lock', 'ico sm')}Mes données</summary>
+          <p class="muted small">${esc(merchant.name)} garde votre prénom${customer.phone ? ', votre téléphone' : ''}${customer.email ? ', votre e-mail' : ''}
+          et vos points. Le téléphone et l’e-mail sont chiffrés. Sans passage pendant 3 ans, la carte est supprimée.</p>
+          <a class="btn block" href="${base}/mes-donnees" download>${icon('download')}Télécharger mes données</a>
+          <form method="post" action="${base}/offres" class="form">
+            <input type="hidden" name="optin" value="${customer.marketing_optin ? '0' : '1'}">
+            <p class="small">${customer.marketing_optin ? 'Vous recevez les offres de ce commerce.' : 'Vous ne recevez pas les offres de ce commerce.'}</p>
+            <button class="btn block">${icon(customer.marketing_optin ? 'bell' : 'megaphone')}${customer.marketing_optin ? 'Ne plus recevoir les offres' : 'Recevoir les offres'}</button>
+          </form>
+          <form method="post" action="${base}/supprimer" class="form danger-form">
+            <label class="check"><input type="checkbox" name="confirm" value="1" required> Je veux supprimer ma carte et mes points, définitivement</label>
+            <button class="btn ghost-danger block">${icon('trash')}Supprimer ma carte</button>
+          </form>
+        </details>
       </section>
       <div class="toast" id="toast" role="status" aria-live="polite"></div>`,
+  });
+}
+
+/** Page ouverte depuis le lien « ne plus recevoir les offres » d'un e-mail. */
+export function consentPage(options: { merchant: Merchant; customer: Customer }): string {
+  const { merchant, customer } = options;
+  return layout({
+    title: 'Offres',
+    themeColor: merchant.color,
+    bodyClass: 'site auth',
+    body: `<section class="auth-card">
+        <h1>Offres de ${esc(merchant.name)}</h1>
+        <p class="muted">${customer.marketing_optin ? 'Vous recevez actuellement les offres de ce commerce.' : 'Vous ne recevez pas les offres de ce commerce.'}</p>
+        <form method="post" action="/carte/${esc(customer.token)}/offres" class="form">
+          <input type="hidden" name="optin" value="${customer.marketing_optin ? '0' : '1'}">
+          <button class="btn ${customer.marketing_optin ? '' : 'primary '}block big">${customer.marketing_optin ? 'Ne plus recevoir les offres' : 'Recevoir les offres'}</button>
+        </form>
+        <p class="auth-switch"><a href="/carte/${esc(customer.token)}">Voir ma carte</a></p>
+      </section>`,
   });
 }

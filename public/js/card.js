@@ -47,6 +47,15 @@ events.onmessage = (event) => {
   if (stamps && s.rewardPoints <= 12) renderStamps(stamps, before, s.points, s.rewardPoints);
   $('[data-reward]').textContent = rewardText(s.points, s.rewardPoints, s.rewardLabel);
   card.classList.toggle('ready', s.points >= s.rewardPoints);
+  // Offre envoyée (ou arrêtée) par le commerçant pendant que la carte est ouverte.
+  const offer = document.querySelector('[data-offer]');
+  if (offer && s.offer !== undefined) {
+    offer.hidden = !s.offer;
+    if (s.offer) {
+      offer.querySelector('[data-offer-title]').textContent = s.offer.title;
+      offer.querySelector('[data-offer-body]').textContent = s.offer.body;
+    }
+  }
   const diff = s.points - before;
   if (diff !== 0) {
     showToast(diff > 0 ? '+' + diff + ' point' + (diff > 1 ? 's' : '') + ' ajouté' + (diff > 1 ? 's' : '') : diff + ' points');

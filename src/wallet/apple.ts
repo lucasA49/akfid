@@ -14,6 +14,7 @@ import { config } from '../config.js';
 import { withTenant, withoutTenant } from '../db/index.js';
 import { loadCard } from '../services/cards.js';
 import type { Customer, Merchant } from '../repo/types.js';
+import type { Offer } from '../repo/campaigns.js';
 import { hexToRgb, iconPng, isPng } from '../lib/png.js';
 
 const A = config.apple;
@@ -43,7 +44,9 @@ export function remainingText(merchant: Merchant, customer: Pick<Customer, 'poin
   return remaining === 0 ? 'Disponible !' : `Encore ${remaining} pts`;
 }
 
-export function buildPass(merchant: Merchant, customer: Customer, logo: Buffer | null): Buffer {
+const dateFr = (d: Date) => new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', timeZone: 'Europe/Paris' });
+
+export function buildPass(merchant: Merchant, customer: Customer, logo: Buffer | null, offer: Offer | null): Buffer {
   const passJson = {
     formatVersion: 1,
     passTypeIdentifier: A.passTypeId,
@@ -76,9 +79,16 @@ export function buildPass(merchant: Merchant, customer: Customer, logo: Buffer |
         },
       ],
       auxiliaryFields: [
-        { key: 'reward', label: 'À GAGNER', value: `${merchant.reward_label} (${merchant.reward_points} pts)` },
+        // Même clé avec ou sans offre : quand la valeur change, l'iPhone affiche une notification
+        // avec le titre de l'offre (iOS ne prévient que pour un champ existant dont la valeur change).
+        offer
+          ? { key: 'info', label: 'OFFRE', value: offer.title, changeMessage: '%@' }
+          : { key: 'info', label: 'À GAGNER', value: `${merchant.reward_label} (${merchant.reward_points} pts)`, changeMessage: '%@' },
       ],
       backFields: [
+        ...(offer
+          ? [{ key: 'offer-detail', label: offer.title, value: `${offer.body}\nValable jusqu’au ${dateFr(offer.ends_at)}.` }]
+          : []),
         { key: 'code', label: 'Code client', value: customer.code },
         {
           key: 'how',
@@ -257,7 +267,7 @@ appleRouter.get('/v1/passes/:passType/:serial', async (req, res) => {
       'Content-Type': 'application/vnd.apple.pkpass',
       'Last-Modified': new Date(updatedAt).toUTCString(),
     })
-    .send(buildPass(card.merchant, card.customer, card.logo));
+    .send(buildPass(card.merchant, card.customer, card.logo, card.offer));
 });
 
 // La carte a été supprimée du téléphone.

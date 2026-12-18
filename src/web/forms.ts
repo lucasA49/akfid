@@ -119,3 +119,19 @@ export const codeForm = z.object({
 
 /** Premier message d'erreur lisible, pour l'afficher au-dessus du formulaire. */
 export const firstError = (error: z.ZodError) => error.issues[0]?.message ?? 'Formulaire invalide.';
+
+/** Offre envoyée aux clients. */
+export const campaignForm = z
+  .object({
+    title: text(40).min(1, { error: 'Donnez un titre à votre offre.' }),
+    body: text(200).min(1, { error: 'Décrivez votre offre.' }),
+    target: z.enum(['tous', 'inactifs'], { error: 'Choisissez à qui envoyer l’offre.' }),
+    inactive_days: z.coerce.number().pipe(z.union([z.literal(30), z.literal(60), z.literal(90)])).optional(),
+    days: z.coerce.number().pipe(z.union([z.literal(7), z.literal(14), z.literal(30)], { error: 'Durée invalide.' })),
+  })
+  .transform((v) => ({ ...v, inactive_days: v.target === 'inactifs' ? (v.inactive_days ?? 60) : null }));
+
+/** Case « je confirme » des actions définitives (suppression d'une carte). */
+export const confirmForm = z.object({
+  confirm: z.literal('1', { error: 'Cochez la case pour confirmer.' }),
+});

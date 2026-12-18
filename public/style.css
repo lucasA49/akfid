@@ -702,3 +702,82 @@ body.admin main { max-width: 760px; }
 @media (max-width: 420px) { .kv { grid-template-columns: repeat(2, 1fr); } }
 .team .list-main b { display: flex; align-items: center; gap: 8px; }
 .team .list-main small { white-space: normal; overflow-wrap: anywhere; }
+
+/* =========================================================================
+   Phase 2 : offres, statistiques, données personnelles
+   ========================================================================= */
+.stats-link {
+  display: flex; align-items: center; justify-content: center; gap: 6px; margin: -4px 0 14px;
+  font-weight: 600; font-size: .9rem; text-decoration: none;
+}
+.offer-banner {
+  display: flex; gap: 12px; align-items: flex-start; margin: 0 0 14px; padding: 14px;
+  border-radius: var(--r-md); background: var(--surface); border: 1px solid var(--line);
+  box-shadow: 0 6px 20px -14px rgba(15, 23, 42, .4); text-align: left;
+}
+.offer-banner[hidden] { display: none; }
+.offer-banner > span:last-child { display: grid; gap: 2px; }
+.offer-banner small { color: var(--muted); font-size: .8rem; }
+.offer-ico {
+  display: grid; place-items: center; width: 40px; height: 40px; flex: none; border-radius: 12px;
+  background: var(--brand, var(--brand-text)); color: #fff;
+}
+.my-data { text-align: left; }
+.my-data > summary, .danger-zone > summary {
+  display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 700; list-style: none;
+}
+.my-data > summary::-webkit-details-marker, .danger-zone > summary::-webkit-details-marker { display: none; }
+.my-data[open] > summary { margin-bottom: 12px; }
+.my-data .form, .my-data > .btn { margin-top: 12px; }
+.danger-form { padding-top: 12px; border-top: 1px solid var(--line); }
+.danger-zone { margin: 8px 0 24px; padding: 14px 16px; border-radius: var(--r-md); border: 1px dashed var(--line); }
+.danger-zone > summary { color: var(--err); font-size: .92rem; }
+.danger-zone[open] > summary { margin-bottom: 10px; }
+.check { display: flex; gap: 10px; align-items: flex-start; font-size: .92rem; cursor: pointer; }
+.check input { width: 20px; height: 20px; flex: none; margin-top: 1px; accent-color: var(--err); }
+
+.choice {
+  display: flex; gap: 12px; align-items: flex-start; padding: 12px; margin-bottom: 8px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: var(--r-md);
+}
+.choice:has(input:checked) { border-color: var(--brand-text); background: var(--brand-soft); }
+.choice input { width: 20px; height: 20px; flex: none; margin-top: 2px; accent-color: var(--brand-text); }
+.choice span { display: grid; gap: 2px; }
+.choice small { color: var(--muted); font-size: .84rem; }
+fieldset.field { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset.field legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
+.field.inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-weight: 500; }
+.field select {
+  font: inherit; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--fg); min-height: 44px;
+}
+.field textarea {
+  font: inherit; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--fg); resize: vertical; width: 100%;
+}
+.offer-row { align-items: flex-start; }
+.offer-row form { margin: 0; }
+
+.stats-grid { grid-template-columns: repeat(3, 1fr); }
+.stat .hint { color: var(--muted); font-size: .72rem; }
+.kv-list { list-style: none; padding: 0; margin: 0 0 14px; }
+.kv-list li { display: flex; align-items: baseline; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.kv-list li:last-child { border-bottom: 0; }
+.kv-list li > span:first-child { flex: 1; }
+
+/* Graphique : une seule série (passages par jour), couleur de la marque, axes discrets. */
+.chart { margin: 0; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart .mark { fill: var(--brand-text); }
+.chart .hit { fill: transparent; }
+.chart .bar:hover .mark { fill: var(--fg); }
+.chart .bar:hover .hit { fill: var(--brand-soft); }
+.chart .axis { stroke: var(--line); stroke-width: 1; }
+.chart .tick, .chart .peak { font-size: 10px; fill: var(--muted); }
+.chart .peak { fill: var(--fg); font-weight: 700; }
+.table-view { margin-top: 10px; font-size: .88rem; }
+.table-view summary { cursor: pointer; color: var(--brand-text); font-weight: 600; }
+.table-view table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+.table-view th, .table-view td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.table-view .num { text-align: right; font-variant-numeric: tabular-nums; }
+.choice small, .choice b { font-weight: 400; } .choice b { font-weight: 700; }

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { config } from '../config.js';
 import type { Customer, Merchant } from '../repo/types.js';
+import type { Offer } from '../repo/campaigns.js';
 
 const G = config.google;
 const API = 'https://walletobjects.googleapis.com/walletobjects/v1';
@@ -80,7 +81,7 @@ export function loyaltyClass(merchant: Merchant) {
   };
 }
 
-export function loyaltyObject(merchant: Merchant, customer: Customer) {
+export function loyaltyObject(merchant: Merchant, customer: Customer, offer: Offer | null = null) {
   const remaining = Math.max(0, merchant.reward_points - customer.points);
   return {
     id: objectId(customer),
@@ -99,6 +100,7 @@ export function loyaltyObject(merchant: Merchant, customer: Customer) {
             ? `Disponible : ${merchant.reward_label}`
             : `Encore ${remaining} points avant : ${merchant.reward_label}`,
       },
+      ...(offer ? [{ id: 'offre', header: offer.title, body: offer.body }] : []),
     ],
     linksModuleData: {
       uris: [{ id: 'carte', uri: `${config.baseUrl}/carte/${customer.token}`, description: 'Ma carte en ligne' }],
@@ -107,23 +109,23 @@ export function loyaltyObject(merchant: Merchant, customer: Customer) {
 }
 
 /** Lien qui ouvre Google Wallet avec la carte prête à être ajoutée. */
-export function saveUrl(merchant: Merchant, customer: Customer): string {
+export function saveUrl(merchant: Merchant, customer: Customer, offer: Offer | null = null): string {
   const jwt = signJwt({
     iss: account().client_email,
     aud: 'google',
     typ: 'savetowallet',
     iat: Math.floor(Date.now() / 1000),
     origins: [new URL(config.baseUrl).origin],
-    payload: { loyaltyClasses: [loyaltyClass(merchant)], loyaltyObjects: [loyaltyObject(merchant, customer)] },
+    payload: { loyaltyClasses: [loyaltyClass(merchant)], loyaltyObjects: [loyaltyObject(merchant, customer, offer)] },
   });
   return `https://pay.google.com/gp/v/save/${jwt}`;
 }
 
 /** Met à jour les points sur la carte Google Wallet du client (si elle a été ajoutée). */
-export async function updateCustomer(merchant: Merchant, customer: Customer): Promise<void> {
+export async function updateCustomer(merchant: Merchant, customer: Customer, offer: Offer | null = null): Promise<void> {
   if (!G.enabled) return;
   try {
-    const object = loyaltyObject(merchant, customer);
+    const object = loyaltyObject(merchant, customer, offer);
     const response = await callApi('PATCH', `/loyaltyObject/${encodeURIComponent(object.id)}`, {
       loyaltyPoints: object.loyaltyPoints,
       textModulesData: object.textModulesData,
@@ -147,6 +149,37 @@ export async function updateMerchant(merchant: Merchant): Promise<void> {
     });
     if (response.status === 404) return; // aucune carte encore ajoutée
     if (!response.ok) console.error(`[Google Wallet] classe refusée (${response.status}) :`, await response.text());
+  } catch (error) {
+    console.error('[Google Wallet]', (error as Error).message);
+  }
+}
+
+/** Annonce une offre sur la carte Google Wallet du client, avec une notification sur le téléphone. */
+export async function notifyOffer(customer: Customer, offer: Offer): Promise<void> {
+  if (!G.enabled) return;
+  try {
+    const response = await callApi('POST', `/loyaltyObject/${encodeURIComponent(objectId(customer))}/addMessage`, {
+      message: {
+        id: `offre-${offer.id}`,
+        header: offer.title,
+        body: offer.body,
+        messageType: 'TEXT_AND_NOTIFY',
+        displayInterval: { end: { date: new Date(offer.ends_at).toISOString() } },
+      },
+    });
+    if (response.status === 404) return;
+    if (!response.ok) console.error(`[Google Wallet] offre refusée (${response.status}) :`, await response.text());
+  } catch (error) {
+    console.error('[Google Wallet]', (error as Error).message);
+  }
+}
+
+/** La carte a été supprimée (droit à l'effacement) : elle devient inactive dans Google Wallet. */
+export async function deactivateCustomer(customer: Customer): Promise<void> {
+  if (!G.enabled) return;
+  try {
+    const response = await callApi('PATCH', `/loyaltyObject/${encodeURIComponent(objectId(customer))}`, { state: 'INACTIVE' });
+    if (response.status !== 404 && !response.ok) console.error(`[Google Wallet] désactivation refusée (${response.status})`);
   } catch (error) {
     console.error('[Google Wallet]', (error as Error).message);
   }

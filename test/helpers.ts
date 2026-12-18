@@ -21,7 +21,7 @@ export async function startServer() {
 /** Un « navigateur » minimal qui garde son cookie de session. */
 export function browser(base: string, ip = '10.0.0.1') {
   let cookie = '';
-  async function request(method: string, path: string, form?: Record<string, string | number>) {
+  async function request(method: string, path: string, form?: Record<string, string | number>, extra: Record<string, string> = {}) {
     const response = await fetch(base + path, {
       method,
       redirect: 'manual',
@@ -29,6 +29,7 @@ export function browser(base: string, ip = '10.0.0.1') {
         ...(cookie ? { cookie } : {}),
         ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
         'x-forwarded-for': ip,
+        ...extra,
       },
       ...(form ? { body: new URLSearchParams(Object.entries(form).map(([k, v]): [string, string] => [k, String(v)])) } : {}),
     });
@@ -42,7 +43,8 @@ export function browser(base: string, ip = '10.0.0.1') {
   }
   return {
     get: (path: string) => request('GET', path),
-    post: (path: string, form: Record<string, string | number> = {}) => request('POST', path, form),
+    post: (path: string, form: Record<string, string | number> = {}, headers: Record<string, string> = {}) =>
+      request('POST', path, form, headers),
     hasSession: () => cookie !== '',
   };
 }

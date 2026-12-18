@@ -4,7 +4,8 @@ import express from 'express';
 import QRCode from 'qrcode';
 import { config } from '../../config.js';
 import { withTenant, withoutTenant } from '../../db/index.js';
-import { createCustomer, findCustomerByContact } from '../../repo/customers.js';
+import { createCustomer, findCustomerByContact, setMarketingOptin } from '../../repo/customers.js';
+import { customerDataExport, eraseCustomer } from '../../services/privacy.js';
 import { createMerchant, getLogo, getMerchant } from '../../repo/merchants.js';
 import {
   audit,
@@ -30,7 +31,7 @@ import { tooMany, reset } from '../../lib/rate-limit.js';
 import * as apple from '../../wallet/apple.js';
 import * as google from '../../wallet/google.js';
 import { endSession, pendingSession, startSession, SUSPENDED_PAGE } from '../auth.js';
-import { codeForm, enrollForm, firstError, forgotForm, loginForm, resetForm, signupForm } from '../forms.js';
+import { codeForm, confirmForm, enrollForm, firstError, forgotForm, loginForm, resetForm, signupForm } from '../forms.js';
 import { APP_NAME, messagePage } from '../views/layout.js';
 import * as views from '../views/public.js';
 
@@ -342,6 +343,69 @@ publicRoutes.get('/carte/:token', async (req, res) => {
       qrSvg: await qrSvg(card.customer.code),
       apple: config.apple.enabled,
       google: config.google.enabled,
+      offer: card.offer,
+      flash: req.query.msg === 'offres_oui' ? 'Vous recevrez les offres.' : req.query.msg === 'offres_non' ? 'Vous ne recevrez plus d’offres.' : null,
+    }),
+  );
+});
+
+// ---------- Données personnelles du client (RGPD), avec le lien secret de sa carte ----------
+
+/** Les formulaires de la carte n'acceptent que les envois venant de notre propre site. */
+function fromOurSite(req: express.Request): boolean {
+  const origin = req.get('origin');
+  return !origin || origin === new URL(config.baseUrl).origin;
+}
+
+publicRoutes.get('/carte/:token/mes-donnees', async (req, res) => {
+  const merchantId = await cardMerchantId(req.params.token);
+  const data = merchantId ? await customerDataExport(merchantId, req.params.token) : null;
+  if (!data) return void res.status(404).send(cardNotFound());
+  res
+    .set({
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="mes-donnees.json"',
+      'Cache-Control': 'no-store',
+    })
+    .send(JSON.stringify(data, null, 2));
+});
+
+// Lien « ne plus recevoir les offres » des e-mails : une page de confirmation (un lien seul ne change rien).
+publicRoutes.get('/carte/:token/offres', async (req, res) => {
+  const card = await loadCard(req.params.token);
+  if (!card) return void res.status(404).send(cardNotFound());
+  res.set('Cache-Control', 'no-store').send(views.consentPage({ merchant: card.merchant, customer: card.customer }));
+});
+
+publicRoutes.post('/carte/:token/offres', async (req, res) => {
+  const card = await loadCard(req.params.token);
+  if (!card) return void res.status(404).send(cardNotFound());
+  if (!fromOurSite(req)) return void res.sendStatus(403);
+  const optin = req.body?.optin === '1';
+  await withTenant(card.merchant.id, async (tx) => {
+    await setMarketingOptin(tx, card.customer.id, optin);
+    await audit(tx, {
+      merchantId: card.merchant.id,
+      staffId: null,
+      action: optin ? 'client.offres_acceptees' : 'client.offres_refusees',
+      details: { code: card.customer.code },
+    });
+  });
+  res.redirect(`/carte/${card.customer.token}?msg=${optin ? 'offres_oui' : 'offres_non'}`);
+});
+
+publicRoutes.post('/carte/:token/supprimer', async (req, res) => {
+  const card = await loadCard(req.params.token);
+  if (!card) return void res.status(404).send(cardNotFound());
+  if (!fromOurSite(req)) return void res.sendStatus(403);
+  if (tooMany(`erase|${req.ip}`, 10, 3_600_000)) return void res.sendStatus(429);
+  if (!confirmForm.safeParse(req.body ?? {}).success) return void res.redirect(`/carte/${card.customer.token}`);
+  await eraseCustomer({ merchantId: card.merchant.id, customerId: card.customer.id, by: 'client', ip: req.ip });
+  res.send(
+    messagePage({
+      title: 'Carte supprimée',
+      text: `Votre carte ${card.merchant.name} et tout son historique ont été effacés. Vous pouvez aussi la retirer de votre téléphone (Wallet ou écran d’accueil).`,
+      ok: true,
     }),
   );
 });
@@ -382,12 +446,12 @@ publicRoutes.get('/carte/:token/apple.pkpass', async (req, res) => {
       'Last-Modified': new Date(card.customer.updated_at).toUTCString(),
       'Cache-Control': 'no-store',
     })
-    .send(apple.buildPass(card.merchant, card.customer, card.logo));
+    .send(apple.buildPass(card.merchant, card.customer, card.logo, card.offer));
 });
 
 publicRoutes.get('/carte/:token/google', async (req, res) => {
   if (!config.google.enabled) return void res.status(404).send(notFound('Indisponible', 'Google Wallet n’est pas encore configuré.'));
   const card = await loadCard(req.params.token);
   if (!card) return void res.status(404).send(cardNotFound());
-  res.redirect(google.saveUrl(card.merchant, card.customer));
+  res.redirect(google.saveUrl(card.merchant, card.customer, card.offer));
 });

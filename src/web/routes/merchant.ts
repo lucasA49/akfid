@@ -29,7 +29,12 @@ import { changePoints, DailyCapError, refreshAllCards } from '../../services/poi
 import { isPng } from '../../lib/png.js';
 import { appleDeviceCount } from '../../wallet/apple.js';
 import { requireRole, requireStaff } from '../auth.js';
-import { codeForm, firstError, pointsForm, settingsForm, staffForm, UUID } from '../forms.js';
+import { campaignForm, codeForm, confirmForm, firstError, pointsForm, settingsForm, staffForm, UUID } from '../forms.js';
+import { audienceCounts, exportCustomers } from '../../repo/customers.js';
+import { lastCampaignDate, listCampaigns } from '../../repo/campaigns.js';
+import { insights } from '../../repo/stats.js';
+import { CAMPAIGN_GAP_HOURS, CampaignTooSoonError, sendCampaign, stopCampaign } from '../../services/campaigns.js';
+import { eraseCustomer } from '../../services/privacy.js';
 import { APP_NAME, messagePage, type Flash, type Viewer } from '../views/layout.js';
 import * as views from '../views/merchant.js';
 
@@ -81,6 +86,15 @@ function flashFromQuery(query: Request['query']): Flash | null {
       return { type: 'ok', text: 'Double vérification activée. Gardez votre application d’authentification.' };
     case '2fa_off':
       return { type: 'ok', text: 'Double vérification désactivée.' };
+    case 'offre':
+      return {
+        type: 'ok',
+        text: n > 0 ? `Offre envoyée à ${n} client${n > 1 ? 's' : ''}. Leurs cartes affichent l’offre.` : 'Offre enregistrée, mais aucun client n’est concerné pour l’instant.',
+      };
+    case 'offre_arretee':
+      return { type: 'ok', text: 'Offre arrêtée : elle disparaît des cartes.' };
+    case 'client_supprime':
+      return { type: 'ok', text: 'Client supprimé, avec tout son historique.' };
     case 'email_envoye':
       return { type: 'ok', text: 'E-mail de confirmation envoyé. Pensez à regarder dans les indésirables.' };
     default:
@@ -248,6 +262,108 @@ merchantRoutes.post('/securite/email', async (req, res) => {
 });
 
 // ---------- Réservé au gérant ----------
+
+// Droit à l'effacement : le client a demandé au commerçant de supprimer sa carte.
+merchantRoutes.post('/client/:id/supprimer', requireRole('gerant'), async (req, res) => {
+  const { viewer, merchantId, staffId } = who(req);
+  const id = String(req.params.id);
+  if (!UUID.test(id)) return void res.sendStatus(404);
+  if (!confirmForm.safeParse(req.body ?? {}).success) {
+    return void res.status(400).send(messagePage({ title: 'Non supprimé', text: 'Cochez la case pour confirmer la suppression.', viewer }));
+  }
+  const deleted = await eraseCustomer({ merchantId, customerId: id, by: 'gerant', staffId, ip: req.ip });
+  if (!deleted) return void res.sendStatus(404);
+  res.redirect('/espace?msg=client_supprime');
+});
+
+// Export de tous les clients, lisible par Excel (séparateur « ; », accents conservés).
+const csvCell = (value: unknown) => {
+  let text = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`; // pas de formule exécutée à l'ouverture dans Excel
+  return /[";\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+const isoDay = (d: Date | null) => (d ? new Date(d).toISOString().slice(0, 10) : '');
+
+merchantRoutes.get('/export/clients.csv', requireRole('gerant'), async (req, res) => {
+  const { viewer, merchantId, staffId } = who(req);
+  const rows = await withTenant(merchantId, async (tx) => {
+    const list = await exportCustomers(tx);
+    await audit(tx, { merchantId, staffId, action: 'export.clients', details: { clients: list.length }, ip: req.ip });
+    return list;
+  });
+  const header = ['Prénom', 'Téléphone', 'E-mail', 'Code', 'Points', 'Passages', 'Accepte les offres', 'Inscrit le', 'Dernier passage'];
+  const lines = rows.map((c) =>
+    [c.first_name, c.phone, c.email, c.code, c.points, c.visits, c.marketing_optin ? 'oui' : 'non', isoDay(c.created_at), isoDay(c.last_visit)]
+      .map(csvCell)
+      .join(';'),
+  );
+  res
+    .set({
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="clients-${viewer.merchant.slug}-${isoDay(new Date())}.csv"`,
+      'Cache-Control': 'no-store',
+    })
+    .send(`\uFEFF${[header.join(';'), ...lines].join('\r\n')}\r\n`);
+});
+
+merchantRoutes.get('/statistiques', requireRole('gerant'), async (req, res) => {
+  const { viewer, merchantId } = who(req);
+  res.send(views.statsPage(viewer, await withTenant(merchantId, insights)));
+});
+
+async function offersView(req: Request, flash: Flash | null, values?: Parameters<typeof views.offersPage>[0]['values']) {
+  const { viewer, merchantId } = who(req);
+  const data = await withTenant(merchantId, async (tx) => ({
+    audience: await audienceCounts(tx),
+    campaigns: await listCampaigns(tx),
+    last: await lastCampaignDate(tx),
+  }));
+  const nextAt = data.last ? new Date(new Date(data.last).getTime() + CAMPAIGN_GAP_HOURS * 3_600_000) : null;
+  return views.offersPage({ viewer, flash, audience: data.audience, campaigns: data.campaigns, nextAt, values });
+}
+
+merchantRoutes.get('/offres', requireRole('gerant'), async (req, res) => {
+  const target = req.query.cible === 'inactifs' ? 'inactifs' : 'tous';
+  res.send(await offersView(req, flashFromQuery(req.query), { target }));
+});
+
+merchantRoutes.post('/offres', requireRole('gerant'), async (req, res) => {
+  const { merchantId, staffId } = who(req);
+  const body = req.body ?? {};
+  const values = {
+    title: String(body.title ?? ''),
+    body: String(body.body ?? ''),
+    target: String(body.target ?? 'tous'),
+    inactive_days: Number(body.inactive_days) || null,
+    days: Number(body.days) || 7,
+  };
+  const form = campaignForm.safeParse(body);
+  if (!form.success) return void res.status(400).send(await offersView(req, { type: 'err', text: firstError(form.error) }, values));
+  try {
+    const { recipients } = await sendCampaign({
+      merchantId,
+      staffId,
+      title: form.data.title,
+      body: form.data.body,
+      target: form.data.target,
+      inactiveDays: form.data.inactive_days,
+      days: form.data.days,
+      ip: req.ip,
+    });
+    res.redirect(`/espace/offres?msg=offre&n=${recipients}`);
+  } catch (error) {
+    if (!(error instanceof CampaignTooSoonError)) throw error;
+    res.status(429).send(await offersView(req, { type: 'err', text: 'Une offre a déjà été envoyée il y a moins de 24 heures.' }, values));
+  }
+});
+
+merchantRoutes.post('/offres/:id/arreter', requireRole('gerant'), async (req, res) => {
+  const { merchantId, staffId } = who(req);
+  const id = String(req.params.id);
+  if (!UUID.test(id)) return void res.sendStatus(404);
+  await stopCampaign(merchantId, staffId, id, req.ip);
+  res.redirect('/espace/offres?msg=offre_arretee');
+});
 
 merchantRoutes.get('/affiche', requireRole('gerant'), async (req, res) => {
   const { viewer } = who(req);

@@ -2,8 +2,10 @@
 import { config } from './config.js';
 import { closeDb, initDb } from './db/index.js';
 import { createApp } from './app.js';
+import { startPrivacyTasks } from './services/privacy.js';
 
 await initDb();
+await startPrivacyTasks(); // chiffre les coordonnées encore en clair, purge les cartes inactives depuis 3 ans
 const server = createApp().listen(config.port, () => {
   console.log(`Serveur prêt : ${config.baseUrl}`);
   console.log(`Base de données : ${config.databaseUrl ? 'PostgreSQL' : `PostgreSQL embarqué (${config.pgliteDir})`}`);
