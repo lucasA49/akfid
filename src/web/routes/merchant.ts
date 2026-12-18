@@ -11,14 +11,26 @@ import {
   InsufficientPointsError,
   listCustomers,
 } from '../../repo/customers.js';
-import { merchantStats, setLogo, updateMerchant } from '../../repo/merchants.js';
-import { audit, createStaff, listStaff, setStaffDisabled } from '../../repo/staff.js';
-import { changePoints, refreshAllCards } from '../../services/points.js';
+import { capAlertsToday, merchantStats, pointsTodayByStaff, setLogo, updateMerchant } from '../../repo/merchants.js';
+import {
+  audit,
+  createStaff,
+  disableTotp,
+  listStaff,
+  setStaffDisabled,
+  setTotpSecret,
+  staffSecurity,
+  useTotpStep,
+} from '../../repo/staff.js';
+import { sendVerificationEmail } from '../../services/account.js';
+import { tooMany } from '../../lib/rate-limit.js';
+import { newTotpSecret, otpauthUrl, verifyTotp } from '../../lib/totp.js';
+import { changePoints, DailyCapError, refreshAllCards } from '../../services/points.js';
 import { isPng } from '../../lib/png.js';
 import { appleDeviceCount } from '../../wallet/apple.js';
 import { requireRole, requireStaff } from '../auth.js';
-import { firstError, pointsForm, settingsForm, staffForm, UUID } from '../forms.js';
-import { messagePage, type Flash, type Viewer } from '../views/layout.js';
+import { codeForm, firstError, pointsForm, settingsForm, staffForm, UUID } from '../forms.js';
+import { APP_NAME, messagePage, type Flash, type Viewer } from '../views/layout.js';
 import * as views from '../views/merchant.js';
 
 export const merchantRoutes = express.Router();
@@ -45,6 +57,14 @@ function flashFromQuery(query: Request['query']): Flash | null {
       return { type: 'ok', text: `Solde corrigé (${n > 0 ? '+' : ''}${n}). La carte du client est à jour.` };
     case 'solde':
       return { type: 'err', text: 'Solde insuffisant : le client n’a pas assez de points.' };
+    case 'plafond':
+      return {
+        type: 'err',
+        text:
+          n > 0
+            ? `Plafond du jour : vous pouvez encore donner ${n} point${n > 1 ? 's' : ''} aujourd’hui. Demandez au gérant pour plus.`
+            : 'Plafond du jour atteint : vous ne pouvez plus donner de points aujourd’hui. Demandez au gérant.',
+      };
     case 'invalide':
       return { type: 'err', text: 'Nombre de points invalide.' };
     case 'reglages':
@@ -57,6 +77,12 @@ function flashFromQuery(query: Request['query']): Flash | null {
       return { type: 'ok', text: 'Compte vendeur créé.' };
     case 'equipe':
       return { type: 'ok', text: 'Équipe mise à jour.' };
+    case '2fa':
+      return { type: 'ok', text: 'Double vérification activée. Gardez votre application d’authentification.' };
+    case '2fa_off':
+      return { type: 'ok', text: 'Double vérification désactivée.' };
+    case 'email_envoye':
+      return { type: 'ok', text: 'E-mail de confirmation envoyé. Pensez à regarder dans les indésirables.' };
     default:
       return null;
   }
@@ -71,10 +97,24 @@ merchantRoutes.get('/', async (req, res) => {
     // Un code exact (scanné ou tapé) ouvre directement la fiche du client.
     const byCode = /^[A-Za-z0-9]{6}$/.test(query) ? await getCustomerByCode(tx, query) : undefined;
     if (byCode) return { redirect: byCode.id };
-    return { customers: await listCustomers(tx, query), stats: await merchantStats(tx) };
+    return {
+      customers: await listCustomers(tx, query),
+      stats: await merchantStats(tx),
+      capAlerts: viewer.role === 'gerant' ? await capAlertsToday(tx) : [],
+    };
   });
   if ('redirect' in data) return void res.redirect(`/espace/client/${data.redirect}`);
-  res.send(views.dashboardPage({ viewer, query, customers: data.customers, stats: data.stats, enrollUrl: enrollUrl(viewer) }));
+  res.send(
+    views.dashboardPage({
+      viewer,
+      query,
+      customers: data.customers,
+      stats: data.stats,
+      capAlerts: data.capAlerts,
+      enrollUrl: enrollUrl(viewer),
+      flash: flashFromQuery(req.query),
+    }),
+  );
 });
 
 merchantRoutes.get('/client/:id', async (req, res) => {
@@ -112,9 +152,24 @@ merchantRoutes.post('/client/:id/points', async (req, res) => {
   const delta = form.data.kind === 'recompense' ? -viewer.merchant.reward_points : form.data.delta;
 
   try {
-    await changePoints({ merchantId, staffId, customerId: customer.id, delta, kind: form.data.kind, note: form.data.note });
+    await changePoints({
+      merchantId,
+      staffId,
+      role: viewer.role,
+      customerId: customer.id,
+      delta,
+      kind: form.data.kind,
+      note: form.data.note,
+    });
   } catch (error) {
     if (error instanceof InsufficientPointsError) return void back('solde');
+    if (error instanceof DailyCapError) {
+      // Trace pour le gérant : il voit l'alerte sur son tableau de bord.
+      await withTenant(merchantId, (tx) =>
+        audit(tx, { merchantId, staffId, action: 'points.plafond', details: { demande: delta, reste: error.remaining }, ip: req.ip }),
+      );
+      return void back('plafond', error.remaining);
+    }
     throw error;
   }
   back(form.data.kind, delta);
@@ -122,6 +177,74 @@ merchantRoutes.post('/client/:id/points', async (req, res) => {
 
 merchantRoutes.get('/scanner', (req, res) => {
   res.send(views.scannerPage(who(req).viewer));
+});
+
+// ---------- Mon compte : double vérification, adresse e-mail ----------
+
+const twoFactorRequired = (viewer: Viewer) => config.gerantTwoFactorRequired && viewer.role === 'gerant';
+
+async function securityView(req: Request, flash: Flash | null) {
+  const { viewer, merchantId, staffId } = who(req);
+  if (viewer.totpEnabled) return views.securityPage(viewer, { flash, required: twoFactorRequired(viewer) });
+  // Pas encore activée : on prépare une clé et on l'affiche en QR code.
+  const secret = await withTenant(merchantId, async (tx) => {
+    const me = await staffSecurity(tx, staffId);
+    if (me?.totp_secret) return me.totp_secret;
+    const fresh = newTotpSecret();
+    await setTotpSecret(tx, staffId, fresh);
+    return fresh;
+  });
+  const qrSvg = await QRCode.toString(otpauthUrl(APP_NAME, viewer.email, secret), { type: 'svg', margin: 1 });
+  return views.securityPage(viewer, { flash, required: twoFactorRequired(viewer), setup: { qrSvg, secret } });
+}
+
+merchantRoutes.get('/securite', async (req, res) => {
+  res.set('Cache-Control', 'no-store').send(await securityView(req, flashFromQuery(req.query)));
+});
+
+merchantRoutes.post('/securite/activer', async (req, res) => {
+  const { merchantId, staffId } = who(req);
+  const form = codeForm.safeParse(req.body ?? {});
+  const enabled =
+    form.success &&
+    !tooMany(`2fa-setup|${staffId}`, 10, 15 * 60_000) &&
+    (await withTenant(merchantId, async (tx) => {
+      const me = await staffSecurity(tx, staffId);
+      if (!me?.totp_secret || me.totp_enabled) return false;
+      const step = verifyTotp(me.totp_secret, form.data.code, me.totp_last_step);
+      if (step === null || !(await useTotpStep(tx, staffId, step))) return false;
+      await audit(tx, { merchantId, staffId, action: 'securite.2fa_activation', ip: req.ip });
+      return true;
+    }));
+  if (!enabled) {
+    const text = 'Code incorrect. Vérifiez que l’heure de votre téléphone est juste, puis tapez le nouveau code.';
+    return void res.status(400).send(await securityView(req, { type: 'err', text }));
+  }
+  res.redirect('/espace/securite?msg=2fa');
+});
+
+merchantRoutes.post('/securite/desactiver', async (req, res) => {
+  const { viewer, merchantId, staffId } = who(req);
+  if (twoFactorRequired(viewer)) {
+    return void res
+      .status(403)
+      .send(messagePage({ title: 'Impossible', text: 'La double vérification est obligatoire pour les gérants.', viewer }));
+  }
+  await withTenant(merchantId, async (tx) => {
+    await disableTotp(tx, staffId);
+    await audit(tx, { merchantId, staffId, action: 'securite.2fa_desactivation', ip: req.ip });
+  });
+  res.redirect('/espace/securite?msg=2fa_off');
+});
+
+merchantRoutes.post('/securite/email', async (req, res) => {
+  const { viewer, merchantId, staffId } = who(req);
+  if (!viewer.emailVerified && !tooMany(`verify-mail|${staffId}`, 3, 3_600_000)) {
+    await sendVerificationEmail({ merchantId, staffId, email: viewer.email }).catch((error: Error) =>
+      console.error('[E-mail]', error.message),
+    );
+  }
+  res.redirect('/espace/securite?msg=email_envoye');
 });
 
 // ---------- Réservé au gérant ----------
@@ -161,6 +284,7 @@ merchantRoutes.post('/reglages', requireRole('gerant'), async (req, res) => {
       textColor: values.text_color,
       rewardPoints: values.reward_points,
       rewardLabel: values.reward_label,
+      dailyCap: values.daily_cap,
     });
     if (logo !== undefined) await setLogo(tx, logo);
     await audit(tx, { merchantId, staffId, action: 'reglages.modification', ip: req.ip });
@@ -173,7 +297,11 @@ merchantRoutes.post('/reglages', requireRole('gerant'), async (req, res) => {
 
 merchantRoutes.get('/equipe', requireRole('gerant'), async (req, res) => {
   const { viewer, merchantId } = who(req);
-  res.send(views.teamPage(viewer, await withTenant(merchantId, listStaff), flashFromQuery(req.query)));
+  const { staff, today } = await withTenant(merchantId, async (tx) => ({
+    staff: await listStaff(tx),
+    today: await pointsTodayByStaff(tx),
+  }));
+  res.send(views.teamPage(viewer, staff, flashFromQuery(req.query), today));
 });
 
 merchantRoutes.post('/equipe', requireRole('gerant'), async (req, res) => {

@@ -4,7 +4,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { config } from '../config.js';
 import { withTenant } from '../db/index.js';
 import { getMerchant } from '../repo/merchants.js';
-import { createSession, deleteSession, findSession, type SessionInfo } from '../repo/staff.js';
+import { createSession, deleteSession, findPendingSession, findSession, staffSecurity, type SessionInfo } from '../repo/staff.js';
 import type { Role } from '../repo/types.js';
 import type { Viewer } from './views/layout.js';
 import { messagePage } from './views/layout.js';
@@ -18,7 +18,7 @@ declare module 'express-serve-static-core' {
   }
 }
 
-function readCookie(req: Request, name: string): string | null {
+export function readCookie(req: Request, name: string): string | null {
   for (const part of (req.headers.cookie ?? '').split(';')) {
     const index = part.indexOf('=');
     if (index > 0 && part.slice(0, index).trim() === name) return decodeURIComponent(part.slice(index + 1).trim());
@@ -30,10 +30,16 @@ export async function startSession(
   req: Request,
   res: Response,
   account: { staffId: string; merchantId: string },
+  options: { pending?: boolean } = {},
 ): Promise<void> {
   const { token } = await withTenant(account.merchantId, async (tx) => {
     await tx.query('delete from sessions where expires_at < now()');
-    return createSession(tx, { ...account, userAgent: req.get('user-agent'), days: config.sessionDays });
+    return createSession(tx, {
+      ...account,
+      userAgent: req.get('user-agent'),
+      days: config.sessionDays,
+      pending: options.pending ?? false,
+    });
   });
   res.cookie(COOKIE, token, {
     httpOnly: true,
@@ -50,6 +56,12 @@ export async function endSession(req: Request, res: Response): Promise<void> {
     await withTenant(merchantId, (tx) => deleteSession(tx, tokenHash));
   }
   res.clearCookie(COOKIE, { path: '/', httpOnly: true, sameSite: 'lax', secure: config.https });
+}
+
+/** Session en attente du code à 6 chiffres (mot de passe déjà vérifié), ou null. */
+export async function pendingSession(req: Request) {
+  const token = readCookie(req, COOKIE);
+  return token && token.length < 100 ? findPendingSession(token) : null;
 }
 
 /** Charge la session si le cookie est présent (sans l'exiger). */
@@ -80,10 +92,43 @@ export async function requireStaff(req: Request, res: Response, next: NextFuncti
     res.status(403).send(messagePage({ title: 'Formulaire expiré', text: 'Rechargez la page et recommencez.' }));
     return;
   }
-  const merchant = await withTenant(session.merchantId, getMerchant);
-  req.viewer = { merchant, role: session.role, name: session.name, csrf: session.csrf };
+  const { merchant, me } = await withTenant(session.merchantId, async (tx) => ({
+    merchant: await getMerchant(tx),
+    me: await staffSecurity(tx, session.staffId),
+  }));
+  if (!me) {
+    await endSession(req, res);
+    return res.redirect('/connexion');
+  }
+  if (merchant.status === 'suspendu') {
+    await endSession(req, res);
+    res.status(403).send(SUSPENDED_PAGE());
+    return;
+  }
+  req.viewer = {
+    merchant,
+    role: session.role,
+    name: session.name,
+    csrf: session.csrf,
+    email: me.email,
+    emailVerified: me.email_verified,
+    totpEnabled: me.totp_enabled,
+  };
+  // Double vérification obligatoire pour les gérants : tant qu'elle n'est pas activée,
+  // seule la page qui permet de l'activer est accessible.
+  if (config.gerantTwoFactorRequired && session.role === 'gerant' && !me.totp_enabled && !req.path.startsWith('/securite')) {
+    if (req.method === 'GET') return res.redirect('/espace/securite');
+    res.status(403).send(messagePage({ title: 'Double vérification requise', text: 'Activez d’abord la double vérification.', viewer: req.viewer }));
+    return;
+  }
   next();
 }
+
+export const SUSPENDED_PAGE = () =>
+  messagePage({
+    title: 'Espace suspendu',
+    text: 'L’espace de ce commerce est suspendu. Contactez-nous pour le réactiver : vos données sont conservées.',
+  });
 
 export function requireRole(role: Role) {
   return (req: Request, res: Response, next: NextFunction) => {

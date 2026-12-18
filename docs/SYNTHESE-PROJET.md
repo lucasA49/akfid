@@ -1,7 +1,7 @@
 # Synthèse du projet — AKFID, carte de fidélité Wallet (SaaS)
 
 > Document de référence du projet. À mettre à jour à chaque décision importante.
-> Dernière mise à jour : 18 décembre 2026 (passage en TypeScript + PostgreSQL, dossier `akfid`).
+> Dernière mise à jour : 18 décembre 2026 (phase 1 : plafond par vendeur, double vérification, e-mails, super-admin, guide iPhone).
 
 ---
 
@@ -42,6 +42,13 @@
 | 18/12/2026 | Site local sur le **port 3010** | le port 3000 est déjà utilisé par un autre projet sur l'ordinateur |
 | 18/12/2026 | **Sécurité prioritaire** : chaque commerçant isolé dans ses données, super-admin séparé | données personnelles (RGPD), et les points ont une valeur |
 | 18/12/2026 | Hébergement **en France** (Clever Cloud, Scaleway ou OVH) | argument de vente + conformité RGPD |
+| 18/12/2026 | **Nouvelle interface pensée pour le téléphone** : barre d'onglets en bas, bouton Scanner central, carte à tampons, icônes dessinées (plus d'emojis), mode sombre automatique, police du téléphone (aucune police Google) | usage au comptoir d'une main ; 0 €, rien de chargé chez un tiers (RGPD) |
+| 18/12/2026 | **Plafond de points réglé par chaque gérant** (par vendeur et par jour ; vide = pas de limite, valeur par défaut) ; le gérant n'est jamais limité ; alerte sur l'écran Clients du gérant quand un vendeur bute sur le plafond | chaque commerce a son propre rythme : un café et un coiffeur ne donnent pas autant de points |
+| 18/12/2026 | **Double vérification par code à 6 chiffres** (application d'authentification gratuite), au lieu des passkeys prévues | marche sur tous les téléphones, rien à payer, code simple ; les passkeys pourront s'ajouter plus tard |
+| 18/12/2026 | Double vérification **obligatoire pour les gérants en ligne** (https), facultative en local ; **toujours obligatoire pour le super-admin** ; facultative pour les vendeurs | protéger les données des clients sans gêner le développement |
+| 18/12/2026 | Comptes super-admin créés **uniquement en ligne de commande** (`npm run admin`) ; le super-admin peut réinitialiser la double vérification d'un gérant qui a perdu son téléphone | aucun formulaire web ne permet de devenir admin |
+| 18/12/2026 | E-mails par **Brevo** (gratuit jusqu'à 300 e-mails/jour) ; **résumé quotidien au gérant reporté** | l'alerte à l'écran suffit pour commencer |
+| 18/12/2026 | Tables du super-admin **sans `merchant_id`** : verrou activé sans aucune règle, donc invisibles pour l'application ; on n'y accède que par des fonctions dédiées qui exigent une session admin vérifiée | elles n'appartiennent à aucun commerce |
 
 ---
 
@@ -82,6 +89,7 @@ Code dans le dossier `akfid`. Pour le lancer, voir le [README](../README.md).
 
 **Fonctionnalités :**
 - Espace commerçant : inscription, connexion, liste et recherche des clients, statistiques. Installable sur l'écran d'accueil du téléphone.
+- **Interface mobile moderne** : barre d'onglets en bas (Clients, Affiche, Scanner, Équipe, Réglages), gros boutons +1/+2/+5/+10, carte à tampons (jusqu'à 12 points), messages qui glissent depuis le haut, aperçu en direct des réglages (couleurs en un tap), affichage du mot de passe, copie du lien d'inscription, mode sombre automatique.
 - **Ajout de points à la main** : +1, +2, +5, +10 ou un nombre libre (1 000 max) avec une note.
 - Utilisation de la récompense, correction du solde (gérant seulement), historique qui indique **qui** a donné les points.
 - **Équipe** : le gérant crée des comptes vendeurs et peut les désactiver (déconnexion immédiate).
@@ -148,7 +156,7 @@ Code dans le dossier `akfid`. Pour le lancer, voir le [README](../README.md).
 ### 6.2 Le panel super-admin
 
 - Adresse séparée (`admin.domaine.fr`), protégée par **Cloudflare Access** : il faut prouver son identité avant même de voir la page.
-- Connexion par **passkey** uniquement (Face ID, Touch ID ou clé physique).
+- Connexion par mot de passe + **code à 6 chiffres** obligatoire (passkeys possibles plus tard). Fait le 18/12/2026.
 - Sessions courtes (1 h), déconnexion à distance.
 - Pas d'accès libre aux données clients. L'accès support est temporaire (30 min), journalisé, et le commerçant est prévenu par e-mail.
 - **Journal d'audit** de toutes les actions, que personne ne peut modifier ni effacer.
@@ -192,9 +200,9 @@ Code dans le dossier `akfid`. Pour le lancer, voir le [README](../README.md).
 
 ### 6.4 Anti-fraude sur les points
 
-- Un plafond de points par ajout et par jour.
-- Une alerte en cas d'anomalie, par exemple beaucoup de points donnés par le même vendeur.
-- Un résumé quotidien envoyé au gérant.
+- Un plafond de points par ajout (1 000) et, si le gérant le souhaite, par vendeur et par jour (fait le 18/12/2026).
+- Une alerte quand un vendeur atteint son plafond, sur l'écran Clients du gérant, et les points donnés aujourd'hui par chacun dans l'Équipe (fait).
+- Un résumé quotidien envoyé au gérant (reporté).
 - L'historique ne s'efface jamais : une correction s'ajoute comme une nouvelle ligne.
 
 ### 6.5 RGPD
@@ -214,19 +222,19 @@ Le fondateur est **sous-traitant** des commerçants. Il faut donc :
 - [x] Passer le code en TypeScript, avec PostgreSQL et le verrou par commerce (RLS) — 18/12/2026
 - [x] Tests automatiques d'isolation entre commerçants — 18/12/2026
 - [x] Comptes gérant et vendeurs, avec leurs droits — 18/12/2026
-- [ ] Double vérification (code ou passkey) obligatoire pour les gérants
+- [x] Double vérification (code à 6 chiffres) obligatoire pour les gérants — 18/12/2026
 - [x] Sessions enregistrées en base et révocables — 18/12/2026
-- [ ] Mot de passe oublié et vérification de l'e-mail (nécessite Brevo)
+- [x] Mot de passe oublié et vérification de l'e-mail — 18/12/2026 (le compte Brevo reste à créer pour que les e-mails partent vraiment)
 - [x] Journal d'audit non modifiable — 18/12/2026 (à enrichir)
-- [ ] Plafonds de points par jour et alertes anti-fraude (déjà fait : 1 000 points max par ajout, corrections réservées au gérant)
-- [ ] Panel super-admin séparé (activer / suspendre, journal, état des certificats)
+- [x] Plafonds de points par jour et alertes anti-fraude — 18/12/2026 (plafond réglé par chaque gérant ; résumé quotidien par e-mail reporté)
+- [x] Panel super-admin séparé (activer / suspendre, journal, état des certificats) — 18/12/2026 (Cloudflare Access à ajouter à la mise en ligne)
 - [x] Jetons anti-falsification (CSRF), en-têtes de sécurité (CSP, HSTS) — 18/12/2026
-- [ ] Cloudflare Turnstile sur les formulaires publics (à la mise en ligne)
+- [x] Cloudflare Turnstile sur les formulaires publics — 18/12/2026 (prêt : s'active dès que les clés Cloudflare sont ajoutées)
 - [x] Identifiants aléatoires (UUID) — 18/12/2026
 - [ ] Mise en ligne chez un hébergeur français, avec sauvegardes et surveillance
 - [ ] Google Wallet activé (gratuit)
 - [x] Espace commerçant installable sur l'écran d'accueil (PWA) — 18/12/2026
-- [ ] Carte web du client améliorée pour iPhone : icône et guide « Ajouter à l'écran d'accueil »
+- [x] Carte web du client améliorée pour iPhone : icône et guide « Ajouter à l'écran d'accueil » — 18/12/2026
 
 ### Phase 2 : de 10 à 30 commerçants
 - [ ] Compte Apple Developer (99 €/an) et cartes Apple Wallet en production

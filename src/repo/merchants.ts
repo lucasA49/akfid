@@ -3,8 +3,11 @@ import crypto from 'node:crypto';
 import type { Tx } from '../db/index.js';
 import type { Merchant, MerchantStats } from './types.js';
 
+/** Début de la journée en cours, heure de Paris (pour les compteurs « aujourd'hui »). */
+const TODAY = `date_trunc('day', now() at time zone 'Europe/Paris') at time zone 'Europe/Paris'`;
+
 const MERCHANT_COLUMNS = `id, slug, name, color, text_color, reward_points, reward_label,
-  logo is not null as has_logo, status`;
+  logo is not null as has_logo, status, daily_cap`;
 
 export function slugify(text: string): string {
   return (
@@ -47,11 +50,19 @@ export async function getLogo(tx: Tx): Promise<Buffer | null> {
 
 export async function updateMerchant(
   tx: Tx,
-  values: { name: string; color: string; textColor: string; rewardPoints: number; rewardLabel: string },
+  values: {
+    name: string;
+    color: string;
+    textColor: string;
+    rewardPoints: number;
+    rewardLabel: string;
+    dailyCap?: number | null;
+  },
 ): Promise<void> {
   await tx.query(
-    `update merchants set name = $1, color = $2, text_color = $3, reward_points = $4, reward_label = $5`,
-    [values.name, values.color, values.textColor, values.rewardPoints, values.rewardLabel],
+    `update merchants set name = $1, color = $2, text_color = $3, reward_points = $4, reward_label = $5,
+       daily_cap = $6`,
+    [values.name, values.color, values.textColor, values.rewardPoints, values.rewardLabel, values.dailyCap ?? null],
   );
 }
 
@@ -64,8 +75,38 @@ export async function merchantStats(tx: Tx): Promise<MerchantStats> {
     `select
        (select count(*)::int from customers) as customers,
        (select coalesce(sum(delta), 0)::int from transactions
-          where delta > 0 and created_at >= date_trunc('day', now() at time zone 'Europe/Paris') at time zone 'Europe/Paris') as points_today,
+          where delta > 0 and created_at >= ${TODAY}) as points_today,
        (select count(*)::int from transactions where kind = 'recompense') as rewards`,
   );
   return row ?? { customers: 0, points_today: 0, rewards: 0 };
+}
+
+
+/** Points donnés aujourd'hui par chaque membre de l'équipe. */
+export function pointsTodayByStaff(tx: Tx): Promise<{ staff_id: string; points: number }[]> {
+  return tx.query(
+    `select staff_id, sum(delta)::int as points from transactions
+     where kind = 'ajout' and staff_id is not null and created_at >= ${TODAY}
+     group by staff_id`,
+  );
+}
+
+/** Points déjà donnés aujourd'hui par UN membre de l'équipe. */
+export async function pointsGivenToday(tx: Tx, staffId: string): Promise<number> {
+  const [row] = await tx.query<{ points: number }>(
+    `select coalesce(sum(delta), 0)::int as points from transactions
+     where kind = 'ajout' and staff_id = $1 and created_at >= ${TODAY}`,
+    [staffId],
+  );
+  return row?.points ?? 0;
+}
+
+/** Vendeurs qui ont buté sur le plafond aujourd'hui (alerte pour le gérant). */
+export function capAlertsToday(tx: Tx): Promise<{ name: string; attempts: number }[]> {
+  return tx.query(
+    `select s.name, count(*)::int as attempts
+     from audit_log l join staff s on s.id = l.staff_id
+     where l.action = 'points.plafond' and l.created_at >= ${TODAY}
+     group by s.name order by attempts desc`,
+  );
 }

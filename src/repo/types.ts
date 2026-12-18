@@ -13,6 +13,8 @@ export interface Merchant {
   reward_label: string;
   has_logo: boolean;
   status: MerchantStatus;
+  /** Plafond de points par vendeur et par jour (null : pas de limite). */
+  daily_cap: number | null;
 }
 
 export interface Customer {
@@ -47,6 +49,21 @@ export interface HistoryEntry {
   note: string | null;
   created_at: Date;
   staff_name: string | null;
+}
+
+/** Ce que le compte connecté sait de sa propre sécurité. */
+export interface StaffSecurity {
+  email: string;
+  email_verified: boolean;
+  totp_secret: string | null;
+  totp_enabled: boolean;
+  totp_last_step: number | null;
+}
+
+/** Points donnés aujourd'hui par un membre de l'équipe. */
+export interface StaffToday {
+  staff_id: string;
+  points: number;
 }
 
 export interface MerchantStats {

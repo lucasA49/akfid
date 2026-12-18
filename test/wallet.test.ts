@@ -30,6 +30,7 @@ Object.assign(process.env, {
   APPLE_APNS_HOST: 'localhost:1', // aucun vrai push n'est envoyé
   GOOGLE_ISSUER_ID: '3388000000000000000',
   GOOGLE_SERVICE_ACCOUNT_FILE: path.join(dir, 'google.json'),
+  GERANT_2FA: 'facultatif', // ces tests portent sur Wallet ; la double vérification a ses propres tests
 });
 
 // 2. Les appels vers Google sont interceptés ; les appels vers notre serveur de test passent.

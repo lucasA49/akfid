@@ -19,6 +19,8 @@ export interface Tx {
 
 interface Driver {
   transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
+  /** Transaction avec le compte propriétaire (voir withOwner). */
+  ownerTransaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -39,6 +41,8 @@ async function openPglite(): Promise<Driver> {
         await raw.query(`set local role ${APP_ROLE}`);
         return fn({ query: async (sql, params) => (await raw.query(sql, params)).rows as never[] });
       }),
+    ownerTransaction: (fn) =>
+      db.transaction((raw) => fn({ query: async (sql, params) => (await raw.query(sql, params)).rows as never[] })),
     close: () => db.close(),
   };
 }
@@ -77,6 +81,21 @@ async function openPostgres(): Promise<Driver> {
         client.release();
       }
     },
+    async ownerTransaction(fn) {
+      const owner = new pg.Client({ connectionString: config.migrationDatabaseUrl });
+      await owner.connect();
+      try {
+        await owner.query('begin');
+        const result = await fn({ query: async (sql, params) => (await owner.query(sql, params)).rows });
+        await owner.query('commit');
+        return result;
+      } catch (error) {
+        await owner.query('rollback').catch(() => {});
+        throw error;
+      } finally {
+        await owner.end();
+      }
+    },
     close: () => pool.end(),
   };
 }
@@ -107,6 +126,14 @@ export function withTenant<T>(merchantId: string, fn: (tx: Tx) => Promise<T>): P
     await tx.query(`select set_config('app.merchant_id', $1, true)`, [merchantId]);
     return fn(tx);
   });
+}
+
+/**
+ * Compte PROPRIÉTAIRE de la base, sans le rôle limité. Réservé aux commandes d'administration
+ * lancées à la main (npm run admin) et aux tests. Le site ne l'utilise JAMAIS : un test le vérifie.
+ */
+export function withOwner<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return current().ownerTransaction(fn);
 }
 
 /** Code d'erreur PostgreSQL « valeur déjà utilisée ». */

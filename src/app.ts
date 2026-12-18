@@ -5,6 +5,7 @@ import { ROOT } from './config.js';
 import { appleRouter } from './wallet/apple.js';
 import { loadSession } from './web/auth.js';
 import { securityHeaders } from './web/security.js';
+import { adminRoutes } from './web/routes/admin.js';
 import { merchantRoutes } from './web/routes/merchant.js';
 import { publicRoutes } from './web/routes/public.js';
 import { messagePage } from './web/views/layout.js';
@@ -27,6 +28,7 @@ export function createApp() {
   app.use(loadSession);
   app.use(publicRoutes);
   app.use('/espace', merchantRoutes);
+  app.use('/admin', adminRoutes);
 
   app.use((_req: Request, res: Response) => {
     res.status(404).send(messagePage({ title: 'Page introuvable', text: 'Cette page n’existe pas.' }));

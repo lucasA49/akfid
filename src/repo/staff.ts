@@ -1,7 +1,7 @@
 // Comptes des commerces (gérants et vendeurs), sessions et journal d'audit.
 import crypto from 'node:crypto';
 import { withoutTenant, type Tx } from '../db/index.js';
-import type { Role, Staff } from './types.js';
+import type { Role, Staff, StaffSecurity } from './types.js';
 
 // ---------- Mots de passe ----------
 
@@ -83,22 +83,42 @@ export const hashToken = (token: string) => crypto.createHash('sha256').update(t
 
 export async function createSession(
   tx: Tx,
-  values: { staffId: string; merchantId: string; userAgent: string | undefined; days: number },
+  values: { staffId: string; merchantId: string; userAgent: string | undefined; days: number; pending?: boolean },
 ): Promise<{ token: string }> {
   const token = crypto.randomBytes(32).toString('base64url');
+  // Session en attente du code à 6 chiffres : 10 minutes seulement.
+  const minutes = values.pending ? 10 : values.days * 24 * 60;
   await tx.query(
-    `insert into sessions (token_hash, staff_id, merchant_id, csrf_token, user_agent, expires_at)
-     values ($1, $2, $3, $4, $5, now() + make_interval(days => $6))`,
+    `insert into sessions (token_hash, staff_id, merchant_id, csrf_token, user_agent, expires_at, mfa_pending)
+     values ($1, $2, $3, $4, $5, now() + make_interval(mins => $6), $7)`,
     [
       hashToken(token),
       values.staffId,
       values.merchantId,
       crypto.randomBytes(24).toString('base64url'),
       values.userAgent?.slice(0, 200) ?? null,
-      values.days,
+      minutes,
+      values.pending ?? false,
     ],
   );
   return { token };
+}
+
+/** Session en attente du code à 6 chiffres (mot de passe déjà vérifié). */
+export async function findPendingSession(token: string): Promise<{ staffId: string; merchantId: string; tokenHash: string } | null> {
+  const tokenHash = hashToken(token);
+  const [row] = await withoutTenant((tx) =>
+    tx.query<{ staff_id: string; merchant_id: string }>('select * from auth_find_pending_session($1)', [tokenHash]),
+  );
+  return row ? { staffId: row.staff_id, merchantId: row.merchant_id, tokenHash } : null;
+}
+
+/** Code correct : la session devient complète. */
+export async function confirmPendingSession(tx: Tx, tokenHash: string, days: number): Promise<void> {
+  await tx.query(
+    `update sessions set mfa_pending = false, expires_at = now() + make_interval(days => $2) where token_hash = $1`,
+    [tokenHash, days],
+  );
 }
 
 export interface SessionInfo {
@@ -146,4 +166,89 @@ export async function audit(
     entry.details ? JSON.stringify(entry.details) : null,
     entry.ip ?? null,
   ]);
+}
+
+// ---------- Sécurité du compte : double vérification, e-mail, mot de passe ----------
+
+export async function staffSecurity(tx: Tx, staffId: string): Promise<StaffSecurity | undefined> {
+  const [row] = await tx.query<StaffSecurity>(
+    `select email, email_verified_at is not null as email_verified, totp_secret,
+       totp_enabled_at is not null as totp_enabled, totp_last_step::int as totp_last_step
+     from staff where id = $1`,
+    [staffId],
+  );
+  return row;
+}
+
+/** Enregistre une nouvelle clé (pas encore active tant qu'un premier code n'a pas été validé). */
+export async function setTotpSecret(tx: Tx, staffId: string, secret: string): Promise<void> {
+  await tx.query('update staff set totp_secret = $2 where id = $1 and totp_enabled_at is null', [staffId, secret]);
+}
+
+/**
+ * Note le code utilisé (un code ne sert qu'une fois) et active la double vérification si besoin.
+ * Renvoie false si ce code (ou un plus récent) a déjà servi.
+ */
+export async function useTotpStep(tx: Tx, staffId: string, step: number): Promise<boolean> {
+  const rows = await tx.query(
+    `update staff set totp_last_step = $2, totp_enabled_at = coalesce(totp_enabled_at, now())
+     where id = $1 and totp_secret is not null and (totp_last_step is null or totp_last_step < $2)
+     returning id`,
+    [staffId, step],
+  );
+  return rows.length > 0;
+}
+
+export async function disableTotp(tx: Tx, staffId: string): Promise<void> {
+  await tx.query('update staff set totp_secret = null, totp_enabled_at = null, totp_last_step = null where id = $1', [staffId]);
+}
+
+/** Nouveau mot de passe : toutes les sessions ouvertes de ce compte sont fermées. */
+export async function setPassword(tx: Tx, staffId: string, password: string): Promise<void> {
+  await tx.query('update staff set password_hash = $2 where id = $1', [staffId, hashPassword(password)]);
+  await tx.query('delete from sessions where staff_id = $1', [staffId]);
+}
+
+export async function markEmailVerified(tx: Tx, staffId: string): Promise<void> {
+  await tx.query('update staff set email_verified_at = coalesce(email_verified_at, now()) where id = $1', [staffId]);
+}
+
+// ---------- Liens envoyés par e-mail ----------
+
+export type AuthTokenKind = 'reinitialisation' | 'verification';
+
+/** Crée un lien à usage unique ; les anciens liens du même type pour ce compte sont annulés. */
+export async function createAuthToken(
+  tx: Tx,
+  values: { merchantId: string; staffId: string; kind: AuthTokenKind; minutes: number },
+): Promise<string> {
+  const token = crypto.randomBytes(32).toString('base64url');
+  await tx.query('delete from auth_tokens where staff_id = $1 and kind = $2', [values.staffId, values.kind]);
+  await tx.query(
+    `insert into auth_tokens (token_hash, merchant_id, staff_id, kind, expires_at)
+     values ($1, $2, $3, $4, now() + make_interval(mins => $5))`,
+    [hashToken(token), values.merchantId, values.staffId, values.kind, values.minutes],
+  );
+  return token;
+}
+
+/** Le compte concerné par un lien encore valide, ou null. */
+export async function findAuthToken(
+  token: string,
+  kind: AuthTokenKind,
+): Promise<{ staffId: string; merchantId: string; tokenHash: string } | null> {
+  if (token.length > 100) return null;
+  const tokenHash = hashToken(token);
+  const [row] = await withoutTenant((tx) =>
+    tx.query<{ staff_id: string; merchant_id: string }>('select * from auth_find_token($1, $2)', [tokenHash, kind]),
+  );
+  return row ? { staffId: row.staff_id, merchantId: row.merchant_id, tokenHash } : null;
+}
+
+/** Utilise le lien (il ne marche qu'une fois). Renvoie false s'il a déjà servi. */
+export async function consumeAuthToken(tx: Tx, tokenHash: string): Promise<boolean> {
+  const rows = await tx.query('delete from auth_tokens where token_hash = $1 and expires_at > now() returning token_hash', [
+    tokenHash,
+  ]);
+  return rows.length > 0;
 }

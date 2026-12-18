@@ -6,11 +6,13 @@ import { addPoints, createCustomer } from '../src/repo/customers.js';
 import { createMerchant, updateMerchant } from '../src/repo/merchants.js';
 import { createStaff, hashPassword } from '../src/repo/staff.js';
 import { config } from '../src/config.js';
+import { ensureSiteStopped } from './guard.js';
 
 const GERANT = 'demo@exemple.fr';
 const VENDEUR = 'vendeur@exemple.fr';
 const randomPassword = () => crypto.randomBytes(9).toString('base64url');
 
+await ensureSiteStopped();
 await initDb();
 const gerantPassword = randomPassword();
 const vendeurPassword = randomPassword();
@@ -60,6 +62,15 @@ if (existing) {
     }
   });
   console.log('Commerce de démonstration « Café Démo » créé avec 4 clients.');
+}
+
+const [demo] = await withoutTenant((tx) =>
+  tx.query<{ merchant_id: string }>('select merchant_id from auth_find_staff($1)', [GERANT]),
+);
+if (demo) {
+  await withTenant(demo.merchant_id, (tx) =>
+    tx.query('update staff set email_verified_at = coalesce(email_verified_at, now()) where email = any($1)', [[GERANT, VENDEUR]]),
+  );
 }
 
 console.log(`

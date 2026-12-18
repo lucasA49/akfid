@@ -3,6 +3,8 @@
 // d'interdire au navigateur tout script injecté (Content-Security-Policy).
 import { config } from '../../config.js';
 import type { Customer, Merchant, Role } from '../../repo/types.js';
+import { TURNSTILE_SCRIPT, turnstileEnabled } from '../../lib/turnstile.js';
+import { icon, type IconName } from './icons.js';
 
 /** Change à chaque démarrage : les téléphones rechargent le style et les scripts après une mise à jour. */
 export const ASSET_VERSION = Date.now().toString(36);
@@ -17,6 +19,19 @@ export const script = (file: string) => `<script src="${asset(`js/${file}`)}" de
 export const dateFr = (date: Date | string) =>
   new Date(date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Paris' });
 
+/** Initiale affichée dans les pastilles (avatars). */
+export const initial = (name: string) => esc((name.trim()[0] ?? '?').toUpperCase());
+
+/** Teinte stable tirée du nom : chaque client garde la même couleur de pastille. */
+export const hueOf = (text: string) => {
+  let hash = 0;
+  for (const ch of text) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
+  return hash;
+};
+
+export const avatar = (name: string, size: 'sm' | 'lg' = 'sm') =>
+  `<span class="avatar ${size}" style="--h:${hueOf(name)}" aria-hidden="true">${initial(name)}</span>`;
+
 export interface Flash {
   type: 'ok' | 'err';
   text: string;
@@ -28,58 +43,113 @@ export interface Viewer {
   role: Role;
   name: string;
   csrf: string;
+  email: string;
+  emailVerified: boolean;
+  totpEnabled: boolean;
 }
+
+/** Onglet de la barre de navigation à mettre en avant. */
+export type Tab = 'clients' | 'scanner' | 'affiche' | 'equipe' | 'reglages';
 
 /** Champ caché anti-falsification, obligatoire dans chaque formulaire de l'espace commerçant. */
 export const csrfField = (viewer: Viewer) => `<input type="hidden" name="_csrf" value="${esc(viewer.csrf)}">`;
 
+/**
+ * Message après une action. Une réussite glisse depuis le haut puis disparaît (animation CSS,
+ * aucun script nécessaire) ; une erreur reste affichée là où elle s'est produite.
+ */
 export function flashBox(flash: Flash | null | undefined): string {
   if (!flash) return '';
-  return `<div class="alert ${flash.type}" role="status">${esc(flash.text)}</div>`;
+  if (flash.type === 'ok') {
+    return `<div class="toast-flash" role="status" data-flash>${icon('check')}<span>${esc(flash.text)}</span></div>`;
+  }
+  return `<div class="alert err" role="alert">${icon('alert')}<span>${esc(flash.text)}</span></div>`;
+}
+
+function tabBar(viewer: Viewer, active: Tab | undefined): string {
+  const gerant = viewer.role === 'gerant';
+  const tab = (id: Tab, href: string, name: IconName, label: string) =>
+    `<a class="tab${active === id ? ' on' : ''}" href="${href}"${active === id ? ' aria-current="page"' : ''}>${icon(name)}<span>${label}</span></a>`;
+  const scanner = `<a class="tab tab-scan${active === 'scanner' ? ' on' : ''}" href="/espace/scanner"${
+    active === 'scanner' ? ' aria-current="page"' : ''
+  }><span class="scan-bubble">${icon('scan')}</span><span>Scanner</span></a>`;
+  const items = gerant
+    ? [
+        tab('clients', '/espace', 'users', 'Clients'),
+        tab('affiche', '/espace/affiche', 'printer', 'Affiche'),
+        scanner,
+        tab('equipe', '/espace/equipe', 'team', 'Équipe'),
+        tab('reglages', '/espace/reglages', 'settings', 'Réglages'),
+      ]
+    : [tab('clients', '/espace', 'users', 'Clients'), scanner];
+  return `<nav class="tabbar${gerant ? '' : ' few'}" aria-label="Navigation principale">${items.join('')}</nav>`;
+}
+
+function appBar(viewer: Viewer): string {
+  const merchant = viewer.merchant;
+  const mark = merchant.has_logo
+    ? `<img class="appbar-logo" src="/logo/${esc(merchant.slug)}.png" alt="">`
+    : `<span class="appbar-logo" style="--c:${esc(merchant.color)};--t:${esc(merchant.text_color)}" aria-hidden="true">${initial(merchant.name)}</span>`;
+  return `<header class="appbar">
+      <a class="appbar-brand" href="/espace">${mark}<span><b>${esc(merchant.name)}</b><small>${esc(viewer.name)} · ${
+        viewer.role === 'gerant' ? 'Gérant' : 'Vendeur'
+      }</small></span></a>
+      <div class="appbar-actions">
+        <a class="icon-btn${viewer.totpEnabled ? '' : ' dot'}" href="/espace/securite" aria-label="Mon compte et sécurité" title="Mon compte">${icon('shield')}</a>
+        <form method="post" action="/deconnexion">${csrfField(viewer)}<button class="icon-btn" aria-label="Déconnexion" title="Déconnexion">${icon('logout')}</button></form>
+      </div>
+    </header>`;
 }
 
 export function layout(options: {
   title: string;
   body: string;
   viewer?: Viewer | null;
+  active?: Tab;
   themeColor?: string;
   bodyClass?: string;
   scripts?: string[];
-  installable?: boolean;
+  /** Ajoute l'espace commerçant (ou la carte du client) à l'écran d'accueil. */
+  installable?: boolean | { manifest: string; icon: string; title: string };
+  /** Formulaire public protégé par Cloudflare Turnstile (s'il est configuré). */
+  turnstile?: boolean;
 }): string {
-  const { title, body, viewer = null, themeColor = '#4f46e5', bodyClass = '', scripts = [], installable = false } = options;
-  const gerant = viewer?.role === 'gerant';
-  const nav = viewer
-    ? `<header class="topbar">
-        <a class="brand" href="/espace">${esc(viewer.merchant.name)}</a>
-        <nav>
-          <a href="/espace">Clients</a>
-          <a href="/espace/scanner">Scanner</a>
-          ${gerant ? '<a href="/espace/affiche">Affiche</a><a href="/espace/equipe">Équipe</a><a href="/espace/reglages">Réglages</a>' : ''}
-          <form method="post" action="/deconnexion">${csrfField(viewer)}<button class="linklike">Déconnexion</button></form>
-        </nav>
-      </header>`
-    : '';
+  const { title, body, viewer = null, active, themeColor, bodyClass = '', scripts = [], installable = false } = options;
+  const install =
+    installable === true ? { manifest: '/manifest.webmanifest', icon: '/icon-192.png', title: APP_NAME } : installable || null;
+  const extraScripts =
+    options.turnstile && turnstileEnabled() ? [`<script src="${TURNSTILE_SCRIPT}" async defer></script>`] : [];
+  const classes = [viewer ? 'in-app' : '', bodyClass].filter(Boolean).join(' ');
+  const theme = themeColor
+    ? `<meta name="theme-color" content="${esc(themeColor)}">`
+    : `<meta name="theme-color" content="#f5f6fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">`;
   return `<!doctype html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="${esc(themeColor)}">
+${theme}
+<meta name="color-scheme" content="light dark">
 <title>${esc(title)}</title>
+<link rel="icon" type="image/png" href="/icon-192.png">
 <link rel="stylesheet" href="${asset('style.css')}">
 ${
-  installable
-    ? `<link rel="manifest" href="/manifest.webmanifest">
-<link rel="apple-touch-icon" href="/icon-192.png">
-<meta name="apple-mobile-web-app-title" content="${esc(APP_NAME)}">`
+  install
+    ? `<link rel="manifest" href="${esc(install.manifest)}">
+<link rel="apple-touch-icon" href="${esc(install.icon)}">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="${esc(install.title)}">`
     : ''
 }
 </head>
-<body class="${esc(bodyClass)}">
-${nav}
+<body${classes ? ` class="${esc(classes)}"` : ''}>
+${viewer ? appBar(viewer) : ''}
 <main>${body}</main>
-${[script('app.js'), ...scripts].join('\n')}
+${viewer ? tabBar(viewer, active) : ''}
+${[script('app.js'), ...scripts, ...extraScripts].join('\n')}
 </body>
 </html>`;
 }
@@ -87,33 +157,53 @@ ${[script('app.js'), ...scripts].join('\n')}
 export const rewardLine = (merchant: Merchant, customer: Pick<Customer, 'points'>) => {
   const remaining = merchant.reward_points - customer.points;
   return remaining <= 0
-    ? `🎁 ${merchant.reward_label} disponible !`
-    : `Encore ${remaining} pts → ${merchant.reward_label}`;
+    ? `${merchant.reward_label} : disponible !`
+    : `Encore ${remaining} pt${remaining > 1 ? 's' : ''} · ${merchant.reward_label}`;
 };
+
+/** Au-delà de ce seuil, la progression s'affiche en barre plutôt qu'en tampons. */
+export const MAX_STAMPS = 12;
 
 /** Aperçu de la carte, identique pour le client et le commerçant. */
 export function walletCard(merchant: Merchant, customer: Pick<Customer, 'points' | 'first_name'>): string {
   const pct = Math.min(100, Math.round((customer.points / merchant.reward_points) * 100));
-  return `<div class="wcard" style="--c:${esc(merchant.color)};--t:${esc(merchant.text_color)}"
+  const ready = customer.points >= merchant.reward_points;
+  const progress =
+    merchant.reward_points <= MAX_STAMPS
+      ? `<div class="stamps" data-stamps>${Array.from(
+          { length: merchant.reward_points },
+          (_, i) => `<i class="${i < customer.points ? 'on' : ''}"></i>`,
+        ).join('')}</div>`
+      : `<div class="wcard-bar"><i data-bar style="width:${pct}%"></i></div>`;
+  return `<div class="wcard${ready ? ' ready' : ''}" style="--c:${esc(merchant.color)};--t:${esc(merchant.text_color)}"
     data-card data-reward-points="${merchant.reward_points}" data-reward-label="${esc(merchant.reward_label)}">
     <div class="wcard-head">
-      ${merchant.has_logo ? `<img class="wcard-logo" src="/logo/${esc(merchant.slug)}.png" alt="">` : ''}
+      ${
+        merchant.has_logo
+          ? `<img class="wcard-logo" src="/logo/${esc(merchant.slug)}.png" alt="">`
+          : `<span class="wcard-logo" aria-hidden="true">${initial(merchant.name)}</span>`
+      }
       <span class="wcard-name">${esc(merchant.name)}</span>
       <span class="wcard-pts"><small>POINTS</small><b data-points>${customer.points}</b></span>
     </div>
-    <div class="wcard-goal"><small>MES POINTS</small><span data-progress-text>${customer.points} / ${merchant.reward_points}</span></div>
-    <div class="wcard-bar"><i data-bar style="width:${pct}%"></i></div>
+    <div class="wcard-goal"><small>PROGRESSION</small><span data-progress-text>${customer.points} / ${merchant.reward_points}</span></div>
+    ${progress}
     <div class="wcard-foot">
       <span>${esc(customer.first_name)}</span>
-      <span data-reward>${esc(rewardLine(merchant, customer))}</span>
+      <span class="wcard-reward">${icon('gift', 'ico sm')}<span data-reward>${esc(rewardLine(merchant, customer))}</span></span>
     </div>
   </div>`;
 }
 
-export function messagePage(options: { title: string; text: string; viewer?: Viewer | null }): string {
+export function messagePage(options: { title: string; text: string; viewer?: Viewer | null; ok?: boolean }): string {
   return layout({
     title: options.title,
     viewer: options.viewer ?? null,
-    body: `<section class="panel narrow center"><h1>${esc(options.title)}</h1><p>${esc(options.text)}</p></section>`,
+    body: `<section class="empty-state">
+        <span class="empty-ico${options.ok ? ' ok' : ''}">${icon(options.ok ? 'check' : 'alert')}</span>
+        <h1>${esc(options.title)}</h1>
+        <p class="muted">${esc(options.text)}</p>
+        <a class="btn" href="${options.viewer ? '/espace' : '/'}">${icon('back')}Retour</a>
+      </section>`,
   });
 }

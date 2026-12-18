@@ -2,13 +2,17 @@
 import type { NextFunction, Request, Response } from 'express';
 import { config } from '../config.js';
 
+// Cloudflare Turnstile (anti-robots) n'est autorisé que s'il est configuré.
+const turnstile = config.turnstile.enabled ? ' https://challenges.cloudflare.com' : '';
+
 const CSP = [
   "default-src 'self'",
-  "script-src 'self'", // aucun script injecté ne peut s'exécuter
+  `script-src 'self'${turnstile}`, // aucun script injecté ne peut s'exécuter
   "style-src 'self' 'unsafe-inline'", // couleurs du commerce passées en style
   "img-src 'self' data: blob:",
   "connect-src 'self'",
   "media-src 'self' blob:",
+  config.turnstile.enabled ? 'frame-src https://challenges.cloudflare.com' : "frame-src 'none'",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",

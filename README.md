@@ -43,7 +43,8 @@ Pour voir la mise à jour en direct : ouvrez la carte d'un client dans un onglet
 
 | Commande | Rôle |
 |---|---|
-| `npm test` | lance les 47 tests automatiques (isolation entre commerces, parcours complet, Wallet) |
+| `npm test` | lance les 65 tests automatiques (isolation entre commerces, parcours complet, Wallet, sécurité des comptes, super-admin) |
+| `npm run admin -- vous@exemple.fr` | crée votre compte **super-admin** (ou le réinitialise) ; le mot de passe est tiré au hasard et affiché une seule fois. Arrêtez le site avant (base locale) |
 | `npm run typecheck` | vérifie le code TypeScript sans le lancer |
 | `npm run build` puis `npm start` | version de production (compilée dans `dist/`) |
 
@@ -59,7 +60,11 @@ Les données locales sont dans `data/pgdata`. Pour repartir de zéro, arrêtez l
 | `/espace/scanner` | gérant, vendeur | scanner la carte du client avec la caméra |
 | `/espace/affiche` | gérant | affiche QR à imprimer pour la caisse |
 | `/espace/equipe` | gérant | créer / désactiver les comptes vendeurs |
-| `/espace/reglages` | gérant | nom, couleurs, logo, récompense |
+| `/espace/reglages` | gérant | nom, couleurs, logo, récompense, **plafond de points par vendeur et par jour** |
+| `/espace/securite` | gérant, vendeur | mon compte : double vérification, confirmation de l'e-mail |
+| `/mot-de-passe-oublie` | commerçant | recevoir un lien pour changer son mot de passe |
+| `/admin` | super-admin | commerces (activer, suspendre), chiffres, état des services, journal |
+| `/sante` | surveillance | répond `{"ok":true}` si le site et la base fonctionnent |
 | `/c/:commerce` | client | inscription (ouverte par l'affiche) |
 | `/carte/:lien-secret` | client | sa carte + boutons Apple/Google Wallet |
 | `/apple/v1/...` | iPhone | service de mise à jour Apple Wallet (automatique) |
@@ -118,6 +123,17 @@ Côté base, deux comptes séparés (mots de passe forts, gardés dans le coffre
 Au premier démarrage, les migrations créent le rôle limité `akfid_app`. Il faut ensuite, une fois, l'attribuer au compte de l'application avec le compte propriétaire : `grant akfid_app to <compte_application>;`. Vérifiez auprès de l'hébergeur que le compte propriétaire a le droit de créer des rôles.
 
 ⚠️ Le fonctionnement avec un vrai serveur PostgreSQL hébergé n'a pas encore été testé (seulement avec la base embarquée) : à vérifier lors de la mise en ligne.
+
+### Services à brancher à la mise en ligne (variables dans `.env`, voir `.env.example`)
+
+| Service | Pour quoi | Coût | Variables |
+|---|---|---|---|
+| **Brevo** | e-mails (mot de passe oublié, confirmation d'adresse) | gratuit jusqu'à 300 e-mails/jour | `BREVO_API_KEY`, `MAIL_FROM`, `MAIL_FROM_NAME` |
+| **Cloudflare Turnstile** | bloquer les robots sur l'inscription, la connexion et l'inscription des clients | gratuit | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` |
+| **Cloudflare Access** | protéger `/admin` : il faut prouver son identité avant même de voir la page | gratuit jusqu'à 50 personnes | se règle dans Cloudflare (règle sur le chemin `/admin*`), rien dans le code |
+| Surveillance (ex. UptimeRobot) | être prévenu si le site tombe : surveiller `/sante` | gratuit | — |
+
+Sans Brevo, les e-mails ne partent pas : en local, le lien s'affiche dans le terminal. La double vérification devient obligatoire pour les gérants dès que l'adresse est en https (`GERANT_2FA=facultatif` pour la désactiver, déconseillé).
 
 Pour tester sur un vrai téléphone sans hébergeur, `cloudflared tunnel --url http://localhost:3010` donne une adresse https temporaire à mettre dans `BASE_URL`. Les cartes installées avec une adresse temporaire ne se mettront plus à jour quand elle change.
 

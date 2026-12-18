@@ -87,6 +87,34 @@ export const settingsForm = z.object({
   reward_label: text(60).min(1),
   logo_data: z.string().max(1_500_000).optional(),
   remove_logo: z.string().optional(),
+  /** Vide : pas de plafond. */
+  daily_cap: z
+    .string()
+    .trim()
+    .optional()
+    .transform((v) => (v ? Number(v) : null))
+    .refine((v) => v === null || (Number.isInteger(v) && v >= 1 && v <= 100000)),
+});
+
+const newPassword = z
+  .string()
+  .min(10, { error: 'Le mot de passe doit faire au moins 10 caractères.' })
+  .max(200, { error: 'Mot de passe trop long.' });
+
+export const forgotForm = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email({ error: 'Adresse e-mail invalide.' })),
+});
+
+export const resetForm = z
+  .object({ password: newPassword, confirmation: z.string().max(200) })
+  .refine((v) => v.password === v.confirmation, { error: 'Les deux mots de passe ne sont pas identiques.' });
+
+/** Code à 6 chiffres (espaces tolérés). */
+export const codeForm = z.object({
+  code: z
+    .string()
+    .transform((v) => v.replace(/\s/g, ''))
+    .pipe(z.string().regex(/^\d{6}$/, { error: 'Le code fait 6 chiffres.' })),
 });
 
 /** Premier message d'erreur lisible, pour l'afficher au-dessus du formulaire. */

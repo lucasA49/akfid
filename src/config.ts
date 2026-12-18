@@ -43,6 +43,24 @@ export const config = {
   migrationDatabaseUrl: env.MIGRATION_DATABASE_URL || env.DATABASE_URL || '',
   pgliteDir: env.PGLITE_DIR === 'memory://' ? 'memory://' : fromRoot(env.PGLITE_DIR || 'data/pgdata'),
   sessionDays: 30,
+  /**
+   * Double vérification (code à 6 chiffres) obligatoire pour les gérants.
+   * Par défaut : obligatoire en ligne (https), facultative sur l'ordinateur pour tester facilement.
+   */
+  gerantTwoFactorRequired: env.GERANT_2FA ? env.GERANT_2FA === 'obligatoire' : baseUrl.startsWith('https://'),
+  /** E-mails envoyés par Brevo (gratuit jusqu'à 300 par jour). */
+  mail: {
+    brevoApiKey: env.BREVO_API_KEY || '',
+    from: env.MAIL_FROM || '',
+    fromName: env.MAIL_FROM_NAME || env.APP_NAME || 'AKFID',
+    enabled: Boolean(env.BREVO_API_KEY && env.MAIL_FROM),
+  },
+  /** Cloudflare Turnstile : anti-robots sur les formulaires publics (gratuit). */
+  turnstile: {
+    siteKey: env.TURNSTILE_SITE_KEY || '',
+    secretKey: env.TURNSTILE_SECRET_KEY || '',
+    enabled: Boolean(env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY),
+  },
   apple: {
     ...apple,
     enabled: Boolean(
