@@ -3,6 +3,7 @@
 // d'interdire au navigateur tout script injecté (Content-Security-Policy).
 import { config } from '../../config.js';
 import type { Customer, Merchant, Role } from '../../repo/types.js';
+import type { Access } from '../../services/billing.js';
 import { TURNSTILE_SCRIPT, turnstileEnabled } from '../../lib/turnstile.js';
 import { icon, type IconName } from './icons.js';
 
@@ -46,6 +47,8 @@ export interface Viewer {
   email: string;
   emailVerified: boolean;
   totpEnabled: boolean;
+  /** État de l'abonnement (essai, impayé…). */
+  access: Access;
 }
 
 /** Onglet de la barre de navigation à mettre en avant. */

@@ -11,7 +11,23 @@ import {
   InsufficientPointsError,
   listCustomers,
 } from '../../repo/customers.js';
-import { capAlertsToday, merchantStats, pointsTodayByStaff, setLogo, updateMerchant } from '../../repo/merchants.js';
+import { capAlertsToday, merchantStats, pointsTodayByStaff, setLogo, updateMerchant, updatePosRule } from '../../repo/merchants.js';
+import type { PosProvider } from '../../repo/types.js';
+import { notifyManagers } from '../../lib/push.js';
+import { checkoutUrl, hasPro, portalUrl, StripeError } from '../../services/billing.js';
+import {
+  AlreadyLinkedError,
+  authorizeUrl,
+  checkOauthState,
+  connect,
+  disconnect,
+  hasConnection,
+  listConnections,
+  oauthState,
+  POS_PROVIDERS,
+  providerEnabled,
+  waitForTicket,
+} from '../../services/pos.js';
 import {
   audit,
   createStaff,
@@ -28,8 +44,19 @@ import { newTotpSecret, otpauthUrl, verifyTotp } from '../../lib/totp.js';
 import { changePoints, DailyCapError, refreshAllCards } from '../../services/points.js';
 import { isPng } from '../../lib/png.js';
 import { appleDeviceCount } from '../../wallet/apple.js';
-import { requireRole, requireStaff } from '../auth.js';
-import { campaignForm, codeForm, confirmForm, firstError, pointsForm, settingsForm, staffForm, UUID } from '../forms.js';
+import { requirePro, requireRole, requireStaff } from '../auth.js';
+import {
+  campaignForm,
+  codeForm,
+  confirmForm,
+  firstError,
+  planForm,
+  pointsForm,
+  posRuleForm,
+  settingsForm,
+  staffForm,
+  UUID,
+} from '../forms.js';
 import { audienceCounts, exportCustomers } from '../../repo/customers.js';
 import { lastCampaignDate, listCampaigns } from '../../repo/campaigns.js';
 import { insights } from '../../repo/stats.js';
@@ -95,6 +122,26 @@ function flashFromQuery(query: Request['query']): Flash | null {
       return { type: 'ok', text: 'Offre arrêtée : elle disparaît des cartes.' };
     case 'client_supprime':
       return { type: 'ok', text: 'Client supprimé, avec tout son historique.' };
+    case 'caisse_ok':
+      return { type: 'ok', text: `Ticket associé : +${n} point${n > 1 ? 's' : ''}. La carte du client est à jour.` };
+    case 'caisse_zero':
+      return { type: 'ok', text: 'Ticket associé, mais son montant ne donne aucun point avec votre règle.' };
+    case 'caisse_attente':
+      return { type: 'ok', text: 'En attente du paiement : encaissez le client, les points arriveront tout seuls (10 minutes).' };
+    case 'caisse_reliee':
+      return { type: 'ok', text: 'Caisse reliée. Les paiements arrivent maintenant dans AKFID.' };
+    case 'caisse_deliee':
+      return { type: 'ok', text: 'Caisse déliée.' };
+    case 'caisse_regle':
+      return { type: 'ok', text: 'Règle de calcul enregistrée.' };
+    case 'caisse_refus':
+      return { type: 'err', text: 'Connexion annulée : la caisse n’a pas été reliée.' };
+    case 'caisse_erreur':
+      return { type: 'err', text: 'La caisse n’a pas pu être reliée. Réessayez dans un instant.' };
+    case 'caisse_prise':
+      return { type: 'err', text: 'Ce compte de caisse est déjà relié à un autre commerce.' };
+    case 'merci':
+      return { type: 'ok', text: 'Merci ! Votre abonnement est enregistré (la confirmation peut prendre quelques secondes).' };
     case 'email_envoye':
       return { type: 'ok', text: 'E-mail de confirmation envoyé. Pensez à regarder dans les indésirables.' };
     default:
@@ -137,12 +184,16 @@ merchantRoutes.get('/client/:id', async (req, res) => {
   if (!customer) {
     return void res.status(404).send(messagePage({ title: 'Client introuvable', text: 'Ce client n’existe pas.', viewer }));
   }
-  const history = await withTenant(merchantId, (tx) => customerHistory(tx, customer.id));
+  const { history, pos } = await withTenant(merchantId, async (tx) => ({
+    history: await customerHistory(tx, customer.id),
+    pos: hasPro(viewer.merchant) && (await hasConnection(tx)),
+  }));
   res.send(
     views.customerPage({
       viewer,
       customer,
       history,
+      pos,
       flash: flashFromQuery(req.query),
       appleDevices: await appleDeviceCount(merchantId, customer.token),
       cardQrSvg: await qrSvg(`${config.baseUrl}/carte/${customer.token}`),
@@ -182,6 +233,7 @@ merchantRoutes.post('/client/:id/points', async (req, res) => {
       await withTenant(merchantId, (tx) =>
         audit(tx, { merchantId, staffId, action: 'points.plafond', details: { demande: delta, reste: error.remaining }, ip: req.ip }),
       );
+      void notifyManagers(merchantId, { title: 'Plafond atteint', body: `${viewer.name} a atteint son plafond de points du jour.` });
       return void back('plafond', error.remaining);
     }
     throw error;
@@ -191,6 +243,18 @@ merchantRoutes.post('/client/:id/points', async (req, res) => {
 
 merchantRoutes.get('/scanner', (req, res) => {
   res.send(views.scannerPage(who(req).viewer));
+});
+
+// Caisse reliée : le client est scanné, ses points viendront du montant payé à la caisse.
+merchantRoutes.post('/client/:id/caisse', requirePro, async (req, res) => {
+  const { merchantId, staffId } = who(req);
+  const id = String(req.params.id);
+  const customer = UUID.test(id) ? await withTenant(merchantId, (tx) => getCustomer(tx, id)) : undefined;
+  if (!customer) return void res.sendStatus(404);
+  if (!(await withTenant(merchantId, hasConnection))) return void res.redirect(`/espace/client/${customer.id}`);
+  const result = await waitForTicket(merchantId, staffId, customer.id);
+  const msg = !result.matched ? 'caisse_attente' : result.points > 0 ? `caisse_ok&n=${result.points}` : 'caisse_zero';
+  res.redirect(`/espace/client/${customer.id}?msg=${msg}`);
 });
 
 // ---------- Mon compte : double vérification, adresse e-mail ----------
@@ -306,7 +370,7 @@ merchantRoutes.get('/export/clients.csv', requireRole('gerant'), async (req, res
     .send(`\uFEFF${[header.join(';'), ...lines].join('\r\n')}\r\n`);
 });
 
-merchantRoutes.get('/statistiques', requireRole('gerant'), async (req, res) => {
+merchantRoutes.get('/statistiques', requireRole('gerant'), requirePro, async (req, res) => {
   const { viewer, merchantId } = who(req);
   res.send(views.statsPage(viewer, await withTenant(merchantId, insights)));
 });
@@ -322,12 +386,12 @@ async function offersView(req: Request, flash: Flash | null, values?: Parameters
   return views.offersPage({ viewer, flash, audience: data.audience, campaigns: data.campaigns, nextAt, values });
 }
 
-merchantRoutes.get('/offres', requireRole('gerant'), async (req, res) => {
+merchantRoutes.get('/offres', requireRole('gerant'), requirePro, async (req, res) => {
   const target = req.query.cible === 'inactifs' ? 'inactifs' : 'tous';
   res.send(await offersView(req, flashFromQuery(req.query), { target }));
 });
 
-merchantRoutes.post('/offres', requireRole('gerant'), async (req, res) => {
+merchantRoutes.post('/offres', requireRole('gerant'), requirePro, async (req, res) => {
   const { merchantId, staffId } = who(req);
   const body = req.body ?? {};
   const values = {
@@ -363,6 +427,103 @@ merchantRoutes.post('/offres/:id/arreter', requireRole('gerant'), async (req, re
   if (!UUID.test(id)) return void res.sendStatus(404);
   await stopCampaign(merchantId, staffId, id, req.ip);
   res.redirect('/espace/offres?msg=offre_arretee');
+});
+
+// ---------- Abonnement (Stripe) ----------
+
+merchantRoutes.get('/abonnement', requireRole('gerant'), (req, res) => {
+  res.set('Cache-Control', 'no-store').send(views.billingPage(who(req).viewer, flashFromQuery(req.query)));
+});
+
+merchantRoutes.post('/abonnement/choisir', requireRole('gerant'), async (req, res) => {
+  const { viewer, merchantId, staffId } = who(req);
+  const form = planForm.safeParse(req.body ?? {});
+  if (!config.stripe.enabled || !form.success) return void res.redirect('/espace/abonnement');
+  // Déjà abonné : changer de formule se fait dans l'espace Stripe (pas de second abonnement).
+  if (viewer.merchant.billing_status === 'actif' || viewer.merchant.billing_status === 'impaye') {
+    return void res.redirect(303, await portalUrl(viewer.merchant));
+  }
+  try {
+    const url = await checkoutUrl(viewer.merchant, form.data.plan, viewer.email);
+    await withTenant(merchantId, (tx) =>
+      audit(tx, { merchantId, staffId, action: 'abonnement.paiement_ouvert', details: { formule: form.data.plan }, ip: req.ip }),
+    );
+    res.redirect(303, url);
+  } catch (error) {
+    if (!(error instanceof StripeError)) throw error;
+    console.error('[Stripe]', error.message);
+    res.status(502).send(views.billingPage(viewer, { type: 'err', text: 'Le paiement n’a pas pu s’ouvrir. Réessayez dans un instant.' }));
+  }
+});
+
+merchantRoutes.post('/abonnement/portail', requireRole('gerant'), async (req, res) => {
+  const { viewer } = who(req);
+  if (!config.stripe.enabled || !viewer.merchant.stripe_customer_id) return void res.redirect('/espace/abonnement');
+  try {
+    res.redirect(303, await portalUrl(viewer.merchant));
+  } catch (error) {
+    if (!(error instanceof StripeError)) throw error;
+    console.error('[Stripe]', error.message);
+    res.status(502).send(views.billingPage(viewer, { type: 'err', text: 'Votre espace de paiement n’a pas pu s’ouvrir. Réessayez.' }));
+  }
+});
+
+// ---------- Caisse (SumUp, Zettle, Square) ----------
+
+const isProvider = (value: string): value is PosProvider => value in POS_PROVIDERS;
+
+merchantRoutes.get('/caisse', requireRole('gerant'), requirePro, async (req, res) => {
+  const { viewer, merchantId } = who(req);
+  const connections = await withTenant(merchantId, listConnections);
+  res.send(views.posPage(viewer, connections, flashFromQuery(req.query)));
+});
+
+merchantRoutes.post('/caisse/relier/:provider', requireRole('gerant'), requirePro, (req, res) => {
+  const provider = String(req.params.provider);
+  if (!isProvider(provider) || !providerEnabled(provider)) return void res.redirect('/espace/caisse');
+  res.redirect(303, authorizeUrl(provider, oauthState(req.session!.csrf, provider)));
+});
+
+// Retour depuis la page du fournisseur de caisse (le gérant a autorisé, ou refusé).
+merchantRoutes.get('/caisse/retour/:provider', requireRole('gerant'), requirePro, async (req, res) => {
+  const { viewer, merchantId, staffId } = who(req);
+  const provider = String(req.params.provider);
+  const code = String(req.query.code ?? '');
+  const state = String(req.query.state ?? '');
+  if (!isProvider(provider) || !providerEnabled(provider) || !code || !checkOauthState(req.session!.csrf, provider, state)) {
+    return void res.redirect('/espace/caisse?msg=caisse_refus');
+  }
+  try {
+    await connect({ merchantId, staffId, provider, code: code.slice(0, 500), contactEmail: viewer.email, ip: req.ip });
+    res.redirect('/espace/caisse?msg=caisse_reliee');
+  } catch (error) {
+    if (error instanceof AlreadyLinkedError) return void res.redirect('/espace/caisse?msg=caisse_prise');
+    console.error('[Caisse]', (error as Error).message);
+    res.redirect('/espace/caisse?msg=caisse_erreur');
+  }
+});
+
+merchantRoutes.post('/caisse/:provider/delier', requireRole('gerant'), async (req, res) => {
+  const { merchantId, staffId } = who(req);
+  const provider = String(req.params.provider);
+  if (!isProvider(provider)) return void res.sendStatus(404);
+  await disconnect(merchantId, staffId, provider, req.ip);
+  res.redirect('/espace/caisse?msg=caisse_deliee');
+});
+
+merchantRoutes.post('/caisse/regle', requireRole('gerant'), requirePro, async (req, res) => {
+  const { merchantId, staffId } = who(req);
+  const form = posRuleForm.safeParse(req.body ?? {});
+  if (!form.success) return void res.redirect('/espace/caisse');
+  await withTenant(merchantId, async (tx) => {
+    await updatePosRule(tx, {
+      mode: form.data.pos_mode,
+      eurosPerPoint: form.data.pos_euros_per_point,
+      pointsPerVisit: form.data.pos_points_per_visit,
+    });
+    await audit(tx, { merchantId, staffId, action: 'caisse.regle', details: form.data, ip: req.ip });
+  });
+  res.redirect('/espace/caisse?msg=caisse_regle');
 });
 
 merchantRoutes.get('/affiche', requireRole('gerant'), async (req, res) => {

@@ -175,7 +175,7 @@ export async function exportCustomers(tx: Tx): Promise<(Customer & { last_visit:
   const rows = await tx.query<CustomerRow & { last_visit: Date | null; visits: number }>(
     `select c.*, v.last_visit, coalesce(v.visits, 0)::int as visits
      from customers c
-     left join (select customer_id, max(created_at) as last_visit, count(*) filter (where kind = 'ajout') as visits
+     left join (select customer_id, max(created_at) as last_visit, count(*) filter (where kind in ('ajout', 'caisse')) as visits
                 from transactions group by customer_id) v on v.customer_id = c.id
      order by c.created_at`,
   );

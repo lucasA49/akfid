@@ -68,6 +68,13 @@ export function adminCodePage(options: { error?: string; setup?: { qrSvg: string
 const STATUS_LABELS = { essai: 'Essai', actif: 'Actif', suspendu: 'Suspendu' } as const;
 const STATUS_CLASS = { essai: 'brand', actif: 'ok', suspendu: 'danger' } as const;
 
+const BILLING_LABELS: Record<AdminMerchant['billing_status'], string> = {
+  aucun: 'Sans Stripe',
+  actif: 'Payé (Stripe)',
+  impaye: 'Paiement en échec',
+  annule: 'Arrêté',
+};
+
 function merchantCard(m: AdminMerchant, csrf: string): string {
   const field = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
   const statusButton = (status: AdminMerchant['status'], label: string, cls = '') =>
@@ -87,6 +94,9 @@ function merchantCard(m: AdminMerchant, csrf: string): string {
       <div><dt>Dernière activité</dt><dd>${m.last_activity ? esc(dateFr(m.last_activity)) : '—'}</dd></div>
       <div><dt>Inscrit le</dt><dd>${esc(dateFr(m.created_at))}</dd></div>
       <div><dt>Adresse</dt><dd>/c/${esc(m.slug)}</dd></div>
+      <div><dt>Abonnement</dt><dd>${esc(BILLING_LABELS[m.billing_status])}${m.plan ? ` · ${m.plan === 'pro' ? 'Pro' : 'Starter'}` : ''}${
+        m.paid_until ? ` · jusqu’au ${esc(dateFr(m.paid_until))}` : ''
+      }</dd></div>
     </dl>
     <details class="more">
       <summary>Gérer</summary>
@@ -154,6 +164,13 @@ const ACTION_LABELS: Record<string, string> = {
   'securite.2fa_desactivation': 'Double vérification désactivée',
   'admin.connexion': 'Connexion super-admin',
   'offre.envoi': 'Offre envoyée',
+  'abonnement.actif': 'Abonnement payé',
+  'abonnement.impaye': 'Paiement d’abonnement en échec',
+  'abonnement.annule': 'Abonnement arrêté',
+  'abonnement.paiement_ouvert': 'Page de paiement ouverte',
+  'caisse.connexion': 'Caisse reliée',
+  'caisse.deconnexion': 'Caisse déliée',
+  'caisse.regle': 'Règle de caisse modifiée',
   'offre.arret': 'Offre arrêtée',
   'export.clients': 'Export des clients',
   'client.suppression': 'Carte supprimée (RGPD)',

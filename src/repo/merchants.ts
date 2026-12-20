@@ -7,7 +7,8 @@ import type { Merchant, MerchantStats } from './types.js';
 const TODAY = `date_trunc('day', now() at time zone 'Europe/Paris') at time zone 'Europe/Paris'`;
 
 const MERCHANT_COLUMNS = `id, slug, name, color, text_color, reward_points, reward_label,
-  logo is not null as has_logo, status, daily_cap`;
+  logo is not null as has_logo, status, daily_cap, created_at, plan, billing_status, paid_until, stripe_customer_id,
+  pos_mode, pos_euros_per_point, pos_points_per_visit`;
 
 export function slugify(text: string): string {
   return (
@@ -64,6 +65,18 @@ export async function updateMerchant(
        daily_cap = $6`,
     [values.name, values.color, values.textColor, values.rewardPoints, values.rewardLabel, values.dailyCap ?? null],
   );
+}
+
+/** Règle de calcul des points venant de la caisse reliée. */
+export async function updatePosRule(
+  tx: Tx,
+  values: { mode: 'montant' | 'passage'; eurosPerPoint: number; pointsPerVisit: number },
+): Promise<void> {
+  await tx.query('update merchants set pos_mode = $1, pos_euros_per_point = $2, pos_points_per_visit = $3', [
+    values.mode,
+    values.eurosPerPoint,
+    values.pointsPerVisit,
+  ]);
 }
 
 export async function setLogo(tx: Tx, png: Buffer | null): Promise<void> {

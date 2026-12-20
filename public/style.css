@@ -781,3 +781,16 @@ fieldset.field legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
 .table-view th, .table-view td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
 .table-view .num { text-align: right; font-variant-numeric: tabular-nums; }
 .choice small, .choice b { font-weight: 400; } .choice b { font-weight: 700; }
+
+/* ---------- Phase 3 : abonnement, caisse ---------- */
+.plan { display: grid; gap: 12px; }
+.plan.featured { border: 2px solid var(--brand); }
+.plan-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.plan-head h2 { margin: 0; }
+.plan-price { margin: 0; font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.plan-price small { font-size: .8rem; font-weight: 500; color: var(--muted); }
+.plan-features { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.plan-features li { display: flex; align-items: flex-start; gap: 8px; }
+.plan-features .ico { color: var(--ok); flex: none; margin-top: 2px; }
+.bullets { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.pos-ticket { border: 2px solid color-mix(in srgb, var(--brand) 35%, transparent); }

@@ -1,7 +1,7 @@
 # Synthèse du projet — AKFID, carte de fidélité Wallet (SaaS)
 
 > Document de référence du projet. À mettre à jour à chaque décision importante.
-> Dernière mise à jour : 18 décembre 2026 (phase 2 : chiffrement par commerce, RGPD en libre-service, offres, statistiques).
+> Dernière mise à jour : 18 décembre 2026 (phase 3 : abonnements Stripe, application mobile Expo, connexion aux caisses SumUp, Zettle et Square).
 
 ---
 
@@ -53,6 +53,13 @@
 | 18/12/2026 | **Conservation : carte supprimée après 3 ans sans passage**, durée fixée dans la base | recommandation de la CNIL pour les données clients |
 | 18/12/2026 | Le client exporte ses données, refuse les offres ou **supprime sa carte lui-même** depuis sa carte ; le gérant peut aussi supprimer un client et exporter la liste (Excel) | droits d'accès, d'opposition et d'effacement sans intervention du fondateur |
 | 18/12/2026 | Onglet **Affiche remplacé par Offres** dans la barre du bas (l'affiche reste dans Réglages et sur l'accueil) | l'affiche ne s'imprime qu'une fois, les offres servent souvent |
+| 18/12/2026 | **Abonnements payés par Stripe** (carte ou prélèvement SEPA, factures, relances et espace client gérés par Stripe) ; **inactif tant que les clés Stripe ne sont pas ajoutées** : en attendant, facture + virement et activation à la main comme avant | remplace « pas de Stripe pour l'instant » : le code est prêt, on l'allume au bon moment ; rien à coder pour les factures et les relances |
+| 18/12/2026 | **Revolut Business : pas à la place de Stripe ni comme caisse pour l'instant** ; il peut servir de compte bancaire pour recevoir les virements de Stripe | son API demande de coder soi-même prélèvements, relances et espace client ; pas de moyen trouvé d'être prévenu des paiements faits sur le terminal Revolut |
+| 18/12/2026 | **Essai gratuit de 30 jours** (réglable : `TRIAL_DAYS`), puis le gérant choisit sa formule ; un commerce activé à la main par l'admin n'est jamais bloqué | essai sans carte bancaire, plus facile à proposer |
+| 18/12/2026 | **Deux formules en ligne : Starter 29 €/mois et Pro 49 €/mois** (offres, statistiques, caisse) ; Multi-sites (89 €) attend d'exister vraiment | ne pas vendre une fonction qui n'existe pas encore |
+| 18/12/2026 | **Abonnement arrêté ou essai terminé : l'espace du commerce est bloqué (sauf la page Abonnement), mais les cartes des clients continuent de fonctionner** | ne jamais pénaliser le client final ; les données restent conservées |
+| 18/12/2026 | **Application mobile des commerçants « AKFID Caisse » en React Native + Expo** : scan, **ajout de points hors ligne** (envoyé au retour du réseau, compté une seule fois, refusé après 72 h), notifications au gérant (plafond atteint) | usage au comptoir même quand le réseau coupe ; l'application web reste disponible |
+| 18/12/2026 | **Caisses SumUp, Zettle et Square** : le vendeur scanne la carte, le client paie, **les points se calculent sur le montant réellement payé** (1 point tous les X €, ou N points par passage) ; association dans une fenêtre de 10 minutes (3 minutes pour un paiement arrivé avant le scan) | ces caisses ne savent pas qui paie : le scan reste nécessaire ; anti-fraude : chaque point correspond à un vrai paiement. Points de caisse **sans plafond vendeur**. Réservé à la formule Pro |
 | 18/12/2026 | Tables du super-admin **sans `merchant_id`** : verrou activé sans aucune règle, donc invisibles pour l'application ; on n'y accède que par des fonctions dédiées qui exigent une session admin vérifiée | elles n'appartiennent à aucun commerce |
 
 ---
@@ -115,7 +122,7 @@ Code dans le dossier `akfid`. Pour le lancer, voir le [README](../README.md).
 
 **Technique :** TypeScript, Node.js 22, Express 5, PostgreSQL (PGlite en local), zod (contrôle des formulaires), passkit-generator (Apple), qrcode.
 
-**Testé automatiquement (47 tests, `npm test`) :**
+**Testé automatiquement (114 tests, `npm test`) :**
 - ✅ Isolation entre commerces au niveau de la base : lecture, modification, suppression, création au nom d'un autre, déplacement d'un client, identifiant inventé.
 - ✅ Toutes les tables ont le verrou (un test bloque toute nouvelle table qui l'oublierait).
 - ✅ Isolation à travers le site : B ne voit pas et ne modifie pas les clients de A.
@@ -123,6 +130,10 @@ Code dans le dossier `akfid`. Pour le lancer, voir le [README](../README.md).
 - ✅ Carte Apple (contenu, signature) et service web Apple, avec de faux certificats.
 - ✅ Lien Google signé et mise à jour des points, avec une fausse API Google.
 - ✅ Vérifié dans le navigateur, format téléphone.
+- ✅ Abonnements Stripe (signature des messages, rejeu, ordre, blocage après l'essai), avec un faux Stripe.
+- ✅ API de l'application mobile (connexion avec code, hors ligne, doublons, plafond, notifications, isolation entre commerces).
+- ✅ Caisses SumUp, Zettle et Square (connexion, signatures, association scan/paiement), avec de fausses caisses.
+- ❌ Application mobile pas encore lancée sur un vrai téléphone ; caisses et Stripe pas encore essayés avec de vrais comptes.
 - ❌ Pas encore testé sur un vrai iPhone ou Android (il faut les comptes Apple et Google).
 - ❌ Pas encore testé avec un vrai serveur PostgreSQL hébergé (le code est prêt ; à vérifier à la mise en ligne).
 
@@ -249,9 +260,9 @@ Le fondateur est **sous-traitant** des commerçants. Il faut donc :
 - [x] Statistiques avancées et relance des clients inactifs — 18/12/2026
 
 ### Phase 3 : quand les commerçants la demandent
-- [ ] App commerçant en **React Native + Expo** : scan rapide, fonctionnement sans réseau, notifications
-- [ ] Prélèvement automatique des abonnements (Stripe ou GoCardless)
-- [ ] Connexion aux caisses (SumUp, Zettle, Square) pour ajouter les points automatiquement
+- [x] App commerçant en **React Native + Expo** : scan rapide, fonctionnement sans réseau, notifications — 18/12/2026 (dossier `mobile/` ; à publier sur l'App Store et Google Play)
+- [x] Prélèvement automatique des abonnements (Stripe) — 18/12/2026 (s'active dès que les clés Stripe sont ajoutées)
+- [x] Connexion aux caisses (SumUp, Zettle, Square) pour ajouter les points automatiquement — 18/12/2026 (à vérifier avec de vrais comptes développeur ; le scan de la carte reste nécessaire)
 
 **Règle pour l'app mobile :** ne jamais vendre l'abonnement dans l'app (Apple prendrait 15 à 30 %). La vente se fait sur le site, l'app sert seulement à se connecter.
 
@@ -267,6 +278,10 @@ Le fondateur est **sous-traitant** des commerçants. Il faut donc :
 | Hébergeur (Clever Cloud, Scaleway ou OVH) | ~30–75 €/mois | phase 1 | à choisir |
 | Brevo (e-mails) | gratuit au début | phase 1 | à faire |
 | Apple Developer Program | 99 €/an | premier commerçant payant | plus tard |
+| Stripe (abonnements) | gratuit, commission par paiement | quand on arrête la facture à la main | à faire |
+| Expo (construction de l'application) | gratuit au début | publication de l'app | à faire |
+| Google Play Console | 25 $ une fois | publication de l'app Android | plus tard |
+| Développeur SumUp / Zettle / Square | gratuit | quand un commerçant le demande | à faire |
 
 Les étapes détaillées pour Apple et Google sont dans le [README](../README.md), parties 3 et 4.
 
@@ -280,7 +295,7 @@ Les étapes détaillées pour Apple et Google sont dans le [README](../README.md
 - [ ] Statut juridique pour facturer (micro-entreprise, SASU…)
 - [ ] Compte Apple en individuel ou en entreprise (l'entreprise demande un numéro D-U-N-S)
 - [ ] Choix final de l'hébergeur
-- [ ] Prix définitifs et durée de l'essai gratuit
+- [ ] Prix définitifs et durée de l'essai gratuit (pour l'instant : 29 € / 49 €, essai de 30 jours, modifiables)
 - [ ] Commerçants pilotes (3 à 5, à prix réduit, en échange de retours)
 
 ---

@@ -1,7 +1,10 @@
 // Formes des données manipulées par l'application.
 export type Role = 'gerant' | 'vendeur';
 export type MerchantStatus = 'essai' | 'actif' | 'suspendu';
-export type PointsKind = 'ajout' | 'recompense' | 'correction';
+export type PointsKind = 'ajout' | 'recompense' | 'correction' | 'caisse';
+export type Plan = 'starter' | 'pro';
+export type BillingStatus = 'aucun' | 'actif' | 'impaye' | 'annule';
+export type PosProvider = 'sumup' | 'zettle' | 'square';
 
 export interface Merchant {
   id: string;
@@ -15,6 +18,16 @@ export interface Merchant {
   status: MerchantStatus;
   /** Plafond de points par vendeur et par jour (null : pas de limite). */
   daily_cap: number | null;
+  created_at: Date;
+  /** Abonnement Stripe (modifié seulement par les messages signés de Stripe). */
+  plan: Plan | null;
+  billing_status: BillingStatus;
+  paid_until: Date | null;
+  stripe_customer_id: string | null;
+  /** Points ajoutés à partir des paiements de la caisse reliée. */
+  pos_mode: 'montant' | 'passage';
+  pos_euros_per_point: number;
+  pos_points_per_visit: number;
 }
 
 export interface Customer {

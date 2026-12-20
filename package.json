@@ -15,7 +15,8 @@
     "demo": "tsx scripts/seed.ts",
     "admin": "tsx scripts/admin.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts"
+    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts",
+    "google": "tsx scripts/google.ts"
   },
   "overrides": {
     "joi": "17.13.9"

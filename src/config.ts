@@ -29,6 +29,11 @@ const apple = {
 const google = {
   issuerId: env.GOOGLE_ISSUER_ID || '',
   serviceAccountFile: fromRoot(env.GOOGLE_SERVICE_ACCOUNT_FILE),
+  /**
+   * Le contenu du fichier JSON du compte de service, encodé en base64 : pour les hébergeurs
+   * où l'on ne peut pas déposer de fichier (le dossier certs/ n'est jamais envoyé sur GitHub).
+   */
+  serviceAccountJson: env.GOOGLE_SERVICE_ACCOUNT_JSON || '',
 };
 
 export const config = {
@@ -61,6 +66,40 @@ export const config = {
     secretKey: env.TURNSTILE_SECRET_KEY || '',
     enabled: Boolean(env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY),
   },
+  /**
+   * Abonnements payés par Stripe (carte ou prélèvement SEPA). Tant que ce n'est pas configuré,
+   * rien ne change : les commerces sont activés à la main par le super-admin (facture + virement).
+   */
+  stripe: {
+    secretKey: env.STRIPE_SECRET_KEY || '',
+    webhookSecret: env.STRIPE_WEBHOOK_SECRET || '',
+    prices: { starter: env.STRIPE_PRICE_STARTER || '', pro: env.STRIPE_PRICE_PRO || '' },
+    enabled: Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET && env.STRIPE_PRICE_STARTER && env.STRIPE_PRICE_PRO),
+  },
+  /** Durée de l'essai gratuit (jours), appliquée seulement quand Stripe est configuré. */
+  trialDays: Math.max(0, Number(env.TRIAL_DAYS || 30)),
+  /** Notifications de l'application mobile (service Expo, gratuit). Jeton facultatif. */
+  expoAccessToken: env.EXPO_ACCESS_TOKEN || '',
+  /** Caisses reliées : chaque fournisseur demande un compte développeur (gratuit). */
+  pos: {
+    sumup: {
+      clientId: env.SUMUP_CLIENT_ID || '',
+      clientSecret: env.SUMUP_CLIENT_SECRET || '',
+      enabled: Boolean(env.SUMUP_CLIENT_ID && env.SUMUP_CLIENT_SECRET),
+    },
+    zettle: {
+      clientId: env.ZETTLE_CLIENT_ID || '',
+      clientSecret: env.ZETTLE_CLIENT_SECRET || '',
+      enabled: Boolean(env.ZETTLE_CLIENT_ID && env.ZETTLE_CLIENT_SECRET),
+    },
+    square: {
+      appId: env.SQUARE_APP_ID || '',
+      appSecret: env.SQUARE_APP_SECRET || '',
+      webhookKey: env.SQUARE_WEBHOOK_KEY || '',
+      host: env.SQUARE_ENV === 'sandbox' ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com',
+      enabled: Boolean(env.SQUARE_APP_ID && env.SQUARE_APP_SECRET && env.SQUARE_WEBHOOK_KEY),
+    },
+  },
   apple: {
     ...apple,
     enabled: Boolean(
@@ -69,6 +108,6 @@ export const config = {
   },
   google: {
     ...google,
-    enabled: Boolean(google.issuerId && exists(google.serviceAccountFile)),
+    enabled: Boolean(google.issuerId && (google.serviceAccountJson || exists(google.serviceAccountFile))),
   },
 };

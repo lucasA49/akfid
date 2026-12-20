@@ -83,14 +83,21 @@ export const hashToken = (token: string) => crypto.createHash('sha256').update(t
 
 export async function createSession(
   tx: Tx,
-  values: { staffId: string; merchantId: string; userAgent: string | undefined; days: number; pending?: boolean },
-): Promise<{ token: string }> {
+  values: {
+    staffId: string;
+    merchantId: string;
+    userAgent: string | undefined;
+    days: number;
+    pending?: boolean;
+    client?: 'web' | 'app';
+  },
+): Promise<{ token: string; tokenHash: string }> {
   const token = crypto.randomBytes(32).toString('base64url');
   // Session en attente du code à 6 chiffres : 10 minutes seulement.
   const minutes = values.pending ? 10 : values.days * 24 * 60;
   await tx.query(
-    `insert into sessions (token_hash, staff_id, merchant_id, csrf_token, user_agent, expires_at, mfa_pending)
-     values ($1, $2, $3, $4, $5, now() + make_interval(mins => $6), $7)`,
+    `insert into sessions (token_hash, staff_id, merchant_id, csrf_token, user_agent, expires_at, mfa_pending, client)
+     values ($1, $2, $3, $4, $5, now() + make_interval(mins => $6), $7, $8)`,
     [
       hashToken(token),
       values.staffId,
@@ -99,9 +106,10 @@ export async function createSession(
       values.userAgent?.slice(0, 200) ?? null,
       minutes,
       values.pending ?? false,
+      values.client ?? 'web',
     ],
   );
-  return { token };
+  return { token, tokenHash: hashToken(token) };
 }
 
 /** Session en attente du code à 6 chiffres (mot de passe déjà vérifié). */

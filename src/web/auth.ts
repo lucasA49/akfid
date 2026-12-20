@@ -4,6 +4,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { config } from '../config.js';
 import { withTenant } from '../db/index.js';
 import { getMerchant } from '../repo/merchants.js';
+import { access, hasPro } from '../services/billing.js';
 import { createSession, deleteSession, findPendingSession, findSession, staffSecurity, type SessionInfo } from '../repo/staff.js';
 import type { Role } from '../repo/types.js';
 import type { Viewer } from './views/layout.js';
@@ -113,12 +114,31 @@ export async function requireStaff(req: Request, res: Response, next: NextFuncti
     email: me.email,
     emailVerified: me.email_verified,
     totpEnabled: me.totp_enabled,
+    access: access(merchant),
   };
   // Double vérification obligatoire pour les gérants : tant qu'elle n'est pas activée,
   // seule la page qui permet de l'activer est accessible.
   if (config.gerantTwoFactorRequired && session.role === 'gerant' && !me.totp_enabled && !req.path.startsWith('/securite')) {
     if (req.method === 'GET') return res.redirect('/espace/securite');
     res.status(403).send(messagePage({ title: 'Double vérification requise', text: 'Activez d’abord la double vérification.', viewer: req.viewer }));
+    return;
+  }
+  // Essai terminé ou abonnement arrêté : le gérant ne voit plus que la page Abonnement (et son compte).
+  // Les cartes des clients continuent de fonctionner : on ne pénalise jamais le client final.
+  if (!req.viewer.access.ok) {
+    if (session.role === 'gerant') {
+      if (req.path.startsWith('/abonnement') || req.path.startsWith('/securite')) return next();
+      if (req.method === 'GET') return res.redirect('/espace/abonnement');
+    }
+    res.status(402).send(
+      messagePage({
+        title: 'Abonnement à renouveler',
+        text:
+          session.role === 'gerant'
+            ? 'Choisissez une formule pour continuer à utiliser votre espace.'
+            : 'L’abonnement du commerce est à renouveler : prévenez le gérant. Les cartes de vos clients fonctionnent toujours.',
+      }),
+    );
     return;
   }
   next();
@@ -129,6 +149,21 @@ export const SUSPENDED_PAGE = () =>
     title: 'Espace suspendu',
     text: 'L’espace de ce commerce est suspendu. Contactez-nous pour le réactiver : vos données sont conservées.',
   });
+
+/** Offres, statistiques et caisse : formule Pro (ou essai gratuit). */
+export function requirePro(req: Request, res: Response, next: NextFunction): void {
+  if (req.viewer && !hasPro(req.viewer.merchant)) {
+    res.status(402).send(
+      messagePage({
+        title: 'Formule Pro',
+        text: 'Cette fonction fait partie de la formule Pro (49 €/mois). Vous pouvez changer de formule depuis la page Abonnement, dans Réglages.',
+        viewer: req.viewer,
+      }),
+    );
+    return;
+  }
+  next();
+}
 
 export function requireRole(role: Role) {
   return (req: Request, res: Response, next: NextFunction) => {

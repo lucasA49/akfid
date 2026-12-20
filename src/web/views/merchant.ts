@@ -3,6 +3,10 @@ import type { Customer, HistoryEntry, MerchantStats, Staff, StaffToday } from '.
 import type { Campaign } from '../../repo/campaigns.js';
 import type { Insights } from '../../repo/stats.js';
 import { formatSecret } from '../../lib/totp.js';
+import { config } from '../../config.js';
+import type { Plan, PosProvider } from '../../repo/types.js';
+import { PLANS } from '../../services/billing.js';
+import { POS_PROVIDERS, providerEnabled, type PosConnection } from '../../services/pos.js';
 import { icon } from './icons.js';
 import {
   avatar,
@@ -40,6 +44,14 @@ export function dashboardPage(options: {
       (a) => `<a class="banner warn" href="/espace/equipe">${icon('alert')}<span><b>${esc(a.name)}</b> a atteint son plafond de points aujourd’hui
         (${plural(a.attempts, 'ajout refusé')}). Vérifiez que tout est normal.</span>${icon('chevron', 'ico chevron')}</a>`,
     ),
+    viewer.role === 'gerant' && viewer.access.unpaid
+      ? `<a class="banner warn" href="/espace/abonnement">${icon('card')}<span>Le dernier paiement de votre abonnement a échoué.
+          Mettez à jour votre moyen de paiement.</span>${icon('chevron', 'ico chevron')}</a>`
+      : '',
+    viewer.role === 'gerant' && viewer.access.trialDaysLeft !== null && viewer.access.trialDaysLeft <= 7
+      ? `<a class="banner" href="/espace/abonnement">${icon('clock')}<span>Essai gratuit : ${plural(viewer.access.trialDaysLeft, 'jour')}
+          restant${viewer.access.trialDaysLeft > 1 ? 's' : ''}. Choisissez votre formule.</span>${icon('chevron', 'ico chevron')}</a>`
+      : '',
     viewer.role === 'gerant' && !viewer.emailVerified
       ? `<div class="banner">${icon('mail')}<span>Confirmez votre adresse e-mail : elle sert si vous oubliez votre mot de passe.</span>
           <form method="post" action="/espace/securite/email">${csrfField(viewer)}<button class="btn small">Renvoyer</button></form></div>`
@@ -111,8 +123,21 @@ export function dashboardPage(options: {
   });
 }
 
-const KIND_LABELS: Record<string, string> = { ajout: 'Points ajoutés', recompense: 'Récompense utilisée', correction: 'Correction' };
-const KIND_ICONS = { ajout: 'plus', recompense: 'gift', correction: 'pencil' } as const;
+const KIND_LABELS: Record<string, string> = {
+  ajout: 'Points ajoutés',
+  recompense: 'Récompense utilisée',
+  correction: 'Correction',
+  caisse: 'Points du ticket de caisse',
+};
+const KIND_ICONS = { ajout: 'plus', recompense: 'gift', correction: 'pencil', caisse: 'receipt' } as const;
+
+/** La règle de calcul des points de caisse, en clair. */
+const posRuleText = (viewer: Viewer) => {
+  const m = viewer.merchant;
+  return m.pos_mode === 'passage'
+    ? `${plural(m.pos_points_per_visit, 'point')} par passage payé`
+    : `1 point par ${m.pos_euros_per_point} € dépensé${m.pos_euros_per_point > 1 ? 's' : ''}`;
+};
 
 export function customerPage(options: {
   viewer: Viewer;
@@ -121,6 +146,8 @@ export function customerPage(options: {
   flash: Flash | null;
   appleDevices: number;
   cardQrSvg: string;
+  /** Une caisse est reliée : bouton « Points du ticket de caisse ». */
+  pos?: boolean;
 }): string {
   const { viewer, customer } = options;
   const merchant = viewer.merchant;
@@ -150,9 +177,21 @@ export function customerPage(options: {
       </header>
       ${contacts.length ? `<p class="contacts">${contacts.join('')}</p>` : ''}
       ${walletCard(merchant, customer)}
+      ${
+        options.pos
+          ? `<section class="card pos-ticket">
+        <div class="card-title">${icon('receipt')}<h2>Ticket de caisse</h2></div>
+        <p class="muted small">Encaissez le client sur votre caisse : ses points sont calculés sur le montant payé
+        (${esc(posRuleText(viewer))}).</p>
+        <form method="post" action="/espace/client/${esc(customer.id)}/caisse" data-haptic>
+          ${csrf}<button class="btn primary block big">${icon('receipt')}Points du ticket de caisse</button>
+        </form>
+      </section>`
+          : ''
+      }
 
       <section class="card">
-        <div class="card-title">${icon('plus')}<h2>Ajouter des points</h2></div>
+        <div class="card-title">${icon('plus')}<h2>${options.pos ? 'Ou ajouter à la main' : 'Ajouter des points'}</h2></div>
         <form method="post" action="${action}" class="quick" data-haptic>
           ${csrf}
           <input type="hidden" name="kind" value="ajout">
@@ -355,6 +394,16 @@ export function settingsPage(viewer: Viewer, flash: Flash | null): string {
           <button class="btn primary block big">${icon('check')}Enregistrer</button>
         </div>
       </form>
+      <section class="card">
+        <div class="card-title">${icon('card')}<h2>Abonnement</h2></div>
+        <p class="muted small">${esc(billingSummary(viewer))}</p>
+        <a class="btn block" href="/espace/abonnement">${icon('card')}Voir mon abonnement</a>
+      </section>
+      <section class="card">
+        <div class="card-title">${icon('receipt')}<h2>Caisse</h2></div>
+        <p class="muted small">Reliez votre caisse SumUp, Zettle ou Square : les points se calculent sur le montant payé.</p>
+        <a class="btn block" href="/espace/caisse">${icon('receipt')}Relier ma caisse</a>
+      </section>
       <section class="card">
         <div class="card-title">${icon('printer')}<h2>Affiche QR</h2></div>
         <p class="muted small">À poser près de la caisse : vos clients la scannent pour créer leur carte.</p>
@@ -681,6 +730,138 @@ export function statsPage(viewer: Viewer, data: Insights): string {
                 .join('')}</ul>`
             : '<p class="muted small">Pas encore de passage ce mois-ci.</p>'
         }
+      </section>`,
+  });
+}
+
+// ---------- Abonnement ----------
+
+const PRICE = (n: number) => `${n} €/mois`;
+const dayFr = (d: Date | string) => new Date(d).toLocaleDateString('fr-FR', { dateStyle: 'long', timeZone: 'Europe/Paris' });
+
+/** Une phrase qui résume l'abonnement (Réglages). */
+export function billingSummary(viewer: Viewer): string {
+  const m = viewer.merchant;
+  const a = viewer.access;
+  if (m.billing_status === 'actif' || m.billing_status === 'impaye') {
+    const plan = m.plan ? PLANS[m.plan].label : 'Abonnement';
+    return a.unpaid ? `${plan} : dernier paiement en échec.` : `Formule ${plan}${m.paid_until ? `, renouvelée le ${dayFr(m.paid_until)}` : ''}.`;
+  }
+  if (a.trialDaysLeft !== null) return `Essai gratuit : ${plural(a.trialDaysLeft, 'jour')} restant${a.trialDaysLeft > 1 ? 's' : ''}.`;
+  if (m.status === 'actif') return 'Abonnement actif.';
+  return 'Choisissez votre formule.';
+}
+
+export function billingPage(viewer: Viewer, flash: Flash | null): string {
+  const m = viewer.merchant;
+  const a = viewer.access;
+  const csrf = csrfField(viewer);
+  const subscribed = m.billing_status === 'actif' || m.billing_status === 'impaye';
+  let status: string;
+  if (!config.stripe.enabled) {
+    status = `<p>${m.status === 'actif' ? 'Votre abonnement est actif.' : 'Vous êtes en période d’essai.'}</p>
+      <p class="muted small">Le paiement se fait pour l’instant par facture et virement : contactez-nous pour toute question.</p>`;
+  } else if (subscribed) {
+    status = `<p><b>Formule ${esc(m.plan ? PLANS[m.plan].label : '')}</b>${m.paid_until ? ` · prochain prélèvement le ${esc(dayFr(m.paid_until))}` : ''}</p>
+      ${a.unpaid ? `<p class="alert err">${icon('alert')}<span>Le dernier paiement a échoué. Mettez à jour votre carte ou votre IBAN pour éviter l’arrêt de l’abonnement.</span></p>` : ''}
+      <form method="post" action="/espace/abonnement/portail">${csrf}
+        <button class="btn primary block">${icon('card')}Gérer mon abonnement</button></form>
+      <p class="muted small">Carte ou IBAN, factures, changement de formule, résiliation : tout se fait sur la page sécurisée de Stripe.</p>`;
+  } else if (!a.ok) {
+    status = `<p class="alert err">${icon('alert')}<span>${
+      a.reason === 'essai_termine' ? 'Votre essai gratuit est terminé.' : 'Votre abonnement est arrêté.'
+    } Choisissez une formule pour continuer : vos clients et leurs points sont conservés, et leurs cartes fonctionnent toujours.</span></p>`;
+  } else if (a.trialDaysLeft !== null) {
+    status = `<p>Essai gratuit : <b>${plural(a.trialDaysLeft, 'jour')}</b> restant${a.trialDaysLeft > 1 ? 's' : ''} (jusqu’au ${esc(dayFr(a.trialEndsAt!))}).</p>
+      <p class="muted small">Toutes les fonctions sont ouvertes pendant l’essai. Choisissez une formule quand vous voulez.</p>`;
+  } else {
+    status = '<p>Votre abonnement est actif.</p>';
+  }
+  const plans = config.stripe.enabled && !subscribed
+    ? (Object.entries(PLANS) as [Plan, (typeof PLANS)[Plan]][])
+        .map(
+          ([id, plan]) => `<form method="post" action="/espace/abonnement/choisir" class="card plan${id === 'pro' ? ' featured' : ''}">
+          ${csrf}<input type="hidden" name="plan" value="${id}">
+          <div class="plan-head"><h2>${esc(plan.label)}</h2><p class="plan-price">${PRICE(plan.price)}<small> HT</small></p></div>
+          <ul class="plan-features">${plan.features.map((f) => `<li>${icon('check', 'ico sm')}${esc(f)}</li>`).join('')}</ul>
+          <button class="btn ${id === 'pro' ? 'primary' : ''} block">${icon('card')}Choisir ${esc(plan.label)}</button>
+        </form>`,
+        )
+        .join('')
+    : '';
+  return layout({
+    title: 'Abonnement',
+    viewer,
+    active: 'reglages',
+    body: `<a class="back" href="/espace/reglages">${icon('back')}Réglages</a>
+      <header class="page-head"><h1>Abonnement</h1></header>
+      ${flashBox(flash)}
+      <section class="card">${status}</section>
+      ${plans}
+      ${
+        plans
+          ? `<p class="muted small center">Paiement par carte bancaire ou prélèvement SEPA, sur la page sécurisée de Stripe.
+        Sans engagement : résiliable à tout moment. Facture envoyée chaque mois par e-mail.</p>`
+          : ''
+      }`,
+  });
+}
+
+// ---------- Caisse ----------
+
+export function posPage(viewer: Viewer, connections: PosConnection[], flash: Flash | null): string {
+  const m = viewer.merchant;
+  const csrf = csrfField(viewer);
+  const rows = (Object.entries(POS_PROVIDERS) as [PosProvider, { label: string }][])
+    .map(([id, p]) => {
+      const c = connections.find((x) => x.provider === id);
+      if (c) {
+        return `<li class="list-row">${icon('receipt')}<span class="list-main"><b>${esc(p.label)} <span class="badge${c.status === 'actif' ? ' brand' : ''}">${
+          c.status === 'actif' ? 'Reliée' : 'À reconnecter'
+        }</span></b><small>${c.last_payment_at ? `Dernier paiement reçu : ${esc(dateFr(c.last_payment_at))}` : 'Aucun paiement reçu pour l’instant'}</small></span>
+          <form method="post" action="/espace/caisse/${id}/delier">${csrf}<button class="btn small ghost-danger">Délier</button></form></li>`;
+      }
+      return `<li class="list-row">${icon('receipt')}<span class="list-main"><b>${esc(p.label)}</b><small>${
+        providerEnabled(id) ? 'Non reliée' : 'Bientôt disponible'
+      }</small></span>${
+        providerEnabled(id)
+          ? `<form method="post" action="/espace/caisse/relier/${id}">${csrf}<button class="btn small primary">Relier</button></form>`
+          : ''
+      }</li>`;
+    })
+    .join('');
+  const mode = (value: 'montant' | 'passage', label: string) =>
+    `<label class="seg-item"><input type="radio" name="pos_mode" value="${value}" ${m.pos_mode === value ? 'checked' : ''}><span>${label}</span></label>`;
+  return layout({
+    title: 'Caisse',
+    viewer,
+    active: 'reglages',
+    body: `<a class="back" href="/espace/reglages">${icon('back')}Réglages</a>
+      <header class="page-head"><h1>Caisse</h1>
+        <p class="muted small">Le client présente sa carte, vous touchez « Points du ticket de caisse » sur sa fiche,
+        puis vous l’encaissez comme d’habitude. Les points arrivent tout seuls, calculés sur le montant réellement payé.</p></header>
+      ${flashBox(flash)}
+      <ul class="list">${rows}</ul>
+      <form method="post" action="/espace/caisse/regle" class="card form">
+        ${csrf}
+        <div class="card-title">${icon('settings')}<h2>Calcul des points</h2></div>
+        <div class="segmented">${mode('montant', 'Selon le montant')}${mode('passage', 'Par passage')}</div>
+        <div class="row">
+          <label class="field grow">1 point tous les … €<input type="number" name="pos_euros_per_point" min="1" max="1000" required value="${m.pos_euros_per_point}" inputmode="numeric"></label>
+          <label class="field grow">Points par passage<input type="number" name="pos_points_per_visit" min="1" max="100" required value="${m.pos_points_per_visit}" inputmode="numeric"></label>
+        </div>
+        <p class="muted small">« Selon le montant » : un ticket de 23 € donne 4 points si vous choisissez 1 point tous les 5 €.
+        « Par passage » : le même nombre de points pour chaque passage payé, quel que soit le montant.</p>
+        <button class="btn primary block">${icon('check')}Enregistrer</button>
+      </form>
+      <section class="card">
+        <div class="card-title">${icon('shield')}<h2>Bon à savoir</h2></div>
+        <ul class="small muted bullets">
+          <li>AKFID ne reçoit que le montant du paiement : jamais le numéro de carte bancaire.</li>
+          <li>Un paiement arrivé jusqu’à 3 minutes avant le scan est aussi associé ; ensuite, le client attend son ticket 10 minutes.</li>
+          <li>Si deux clients sont encaissés en même temps, vérifiez le montant affiché dans l’historique ; vous pouvez corriger un solde.</li>
+          <li>Les remboursements ne retirent pas les points automatiquement.</li>
+        </ul>
       </section>`,
   });
 }

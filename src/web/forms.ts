@@ -135,3 +135,13 @@ export const campaignForm = z
 export const confirmForm = z.object({
   confirm: z.literal('1', { error: 'Cochez la case pour confirmer.' }),
 });
+
+/** Formule choisie sur la page Abonnement. */
+export const planForm = z.object({ plan: z.enum(['starter', 'pro'], { error: 'Formule inconnue.' }) });
+
+/** Règle de calcul des points venant de la caisse reliée. */
+export const posRuleForm = z.object({
+  pos_mode: z.enum(['montant', 'passage']),
+  pos_euros_per_point: z.coerce.number().int().min(1).max(1000),
+  pos_points_per_visit: z.coerce.number().int().min(1).max(100),
+});

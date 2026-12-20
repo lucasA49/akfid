@@ -20,6 +20,14 @@ const DEMO_MERCHANT: Merchant = {
   has_logo: false,
   status: 'actif',
   daily_cap: null,
+  created_at: new Date(0),
+  plan: null,
+  billing_status: 'aucun',
+  paid_until: null,
+  stripe_customer_id: null,
+  pos_mode: 'montant',
+  pos_euros_per_point: 1,
+  pos_points_per_visit: 1,
 };
 
 export function homePage(): string {

@@ -28,6 +28,9 @@ export interface AdminMerchant {
   staff: number;
   points_30d: number;
   last_activity: Date | null;
+  plan: 'starter' | 'pro' | null;
+  billing_status: 'aucun' | 'actif' | 'impaye' | 'annule';
+  paid_until: Date | null;
 }
 
 export interface AdminStats {

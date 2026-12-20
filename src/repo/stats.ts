@@ -35,12 +35,12 @@ export async function insights(tx: Tx): Promise<Insights> {
        (select count(*)::int from customers) as customers,
        (select count(*)::int from customers where created_at >= now() - interval '${DAYS} days') as new_customers,
        (select count(distinct customer_id)::int from transactions
-          where kind = 'ajout' and created_at >= now() - interval '${DAYS} days') as active_customers,
-       (select count(*)::int from transactions where kind = 'ajout' and created_at >= now() - interval '${DAYS} days') as visits,
+          where kind in ('ajout', 'caisse') and created_at >= now() - interval '${DAYS} days') as active_customers,
+       (select count(*)::int from transactions where kind in ('ajout', 'caisse') and created_at >= now() - interval '${DAYS} days') as visits,
        (select coalesce(sum(delta), 0)::int from transactions
-          where kind = 'ajout' and created_at >= now() - interval '${DAYS} days') as points,
+          where kind in ('ajout', 'caisse') and created_at >= now() - interval '${DAYS} days') as points,
        (select count(*)::int from transactions where kind = 'recompense' and created_at >= now() - interval '${DAYS} days') as rewards,
-       (select count(*)::int from (select customer_id from transactions where kind = 'ajout'
+       (select count(*)::int from (select customer_id from transactions where kind in ('ajout', 'caisse')
           group by customer_id having count(*) >= 2) r) as returning,
        (select count(*)::int from customers where marketing_optin) as optin`,
   );
@@ -62,7 +62,7 @@ export async function insights(tx: Tx): Promise<Insights> {
          interval '1 day') as day
      ), tx as (
        select date_trunc('day', created_at at time zone 'Europe/Paris') as day, count(*)::int as visits, sum(delta)::int as points
-       from transactions where kind = 'ajout' and created_at >= now() - interval '${DAYS + 1} days'
+       from transactions where kind in ('ajout', 'caisse') and created_at >= now() - interval '${DAYS + 1} days'
        group by 1
      )
      select to_char(days.day, 'YYYY-MM-DD') as day, coalesce(tx.visits, 0)::int as visits, coalesce(tx.points, 0)::int as points
@@ -72,7 +72,7 @@ export async function insights(tx: Tx): Promise<Insights> {
   const team = await tx.query<{ name: string; visits: number; points: number }>(
     `select s.name, count(t.id)::int as visits, coalesce(sum(t.delta), 0)::int as points
      from staff s left join transactions t
-       on t.staff_id = s.id and t.kind = 'ajout' and t.created_at >= now() - interval '${DAYS} days'
+       on t.staff_id = s.id and t.kind in ('ajout', 'caisse') and t.created_at >= now() - interval '${DAYS} days'
      where s.disabled_at is null
      group by s.id, s.name order by points desc, s.name`,
   );
@@ -80,7 +80,7 @@ export async function insights(tx: Tx): Promise<Insights> {
   const top = await tx.query<{ id: string; first_name: string; code: string; visits: number; points: number }>(
     `select c.id, c.first_name, c.code, count(*)::int as visits, sum(t.delta)::int as points
      from transactions t join customers c on c.id = t.customer_id
-     where t.kind = 'ajout' and t.created_at >= now() - interval '${DAYS} days'
+     where t.kind in ('ajout', 'caisse') and t.created_at >= now() - interval '${DAYS} days'
      group by c.id order by visits desc, points desc limit 5`,
   );
 

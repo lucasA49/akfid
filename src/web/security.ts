@@ -5,6 +5,17 @@ import { config } from '../config.js';
 // Cloudflare Turnstile (anti-robots) n'est autorisé que s'il est configuré.
 const turnstile = config.turnstile.enabled ? ' https://challenges.cloudflare.com' : '';
 
+// Formulaires qui redirigent vers une page de paiement (Stripe) ou d'autorisation (caisses) :
+// le navigateur n'accepte ces redirections que vers les adresses listées ici.
+const formTargets = [
+  ...(config.stripe.enabled ? ['https://checkout.stripe.com', 'https://billing.stripe.com'] : []),
+  ...(config.pos.square.enabled ? [config.pos.square.host] : []),
+  ...(config.pos.zettle.enabled ? ['https://oauth.zettle.com'] : []),
+  ...(config.pos.sumup.enabled ? ['https://api.sumup.com'] : []),
+]
+  .map((host) => ` ${host}`)
+  .join('');
+
 const CSP = [
   "default-src 'self'",
   `script-src 'self'${turnstile}`, // aucun script injecté ne peut s'exécuter
@@ -15,7 +26,7 @@ const CSP = [
   config.turnstile.enabled ? 'frame-src https://challenges.cloudflare.com' : "frame-src 'none'",
   "object-src 'none'",
   "base-uri 'none'",
-  "form-action 'self'",
+  `form-action 'self'${formTargets}`,
   "frame-ancestors 'none'",
 ].join('; ');
 

@@ -43,7 +43,7 @@ Pour voir la mise à jour en direct : ouvrez la carte d'un client dans un onglet
 
 | Commande | Rôle |
 |---|---|
-| `npm test` | lance les 82 tests automatiques (isolation entre commerces, parcours complet, Wallet, sécurité des comptes, super-admin, chiffrement, RGPD, offres) |
+| `npm test` | lance les 114 tests automatiques (isolation entre commerces, parcours complet, Wallet, sécurité des comptes, super-admin, chiffrement, RGPD, offres, abonnements Stripe, application mobile, caisses) |
 | `npm run admin -- vous@exemple.fr` | crée votre compte **super-admin** (ou le réinitialise) ; le mot de passe est tiré au hasard et affiché une seule fois. Arrêtez le site avant (base locale) |
 | `npm run typecheck` | vérifie le code TypeScript sans le lancer |
 | `npm run build` puis `npm start` | version de production (compilée dans `dist/`) |
@@ -65,6 +65,10 @@ Les données locales sont dans `data/pgdata`. Pour repartir de zéro, arrêtez l
 | `/espace/offres` | gérant | envoyer une offre aux clients qui l'acceptent (tous, ou ceux qui ne viennent plus) |
 | `/espace/statistiques` | gérant | passages par jour, clients absents, équipe, meilleurs clients |
 | `/espace/export/clients.csv` | gérant | export Excel de tous les clients |
+| `/espace/abonnement` | gérant | essai gratuit, choix de la formule (Starter / Pro), espace de paiement Stripe |
+| `/espace/caisse` | gérant | relier SumUp, Zettle ou Square, et choisir le calcul des points du ticket |
+| `/api/v1/...` | application mobile | connexion par jeton, scan, points (y compris hors ligne), ticket de caisse, notifications |
+| `/stripe/webhook`, `/caisse/webhook/...` | Stripe, Zettle, Square | messages signés (paiement de l'abonnement, paiement en caisse) |
 | `/carte/:lien-secret/mes-donnees` | client | télécharger ses données ; la carte permet aussi de refuser les offres et de se supprimer |
 | `/mot-de-passe-oublie` | commerçant | recevoir un lien pour changer son mot de passe |
 | `/admin` | super-admin | commerces (activer, suspendre), chiffres, état des services, journal |
@@ -110,8 +114,9 @@ Coût : gratuit.
 2. Dans la [Google Cloud Console](https://console.cloud.google.com/), créez un projet et activez **Google Wallet API**.
 3. *IAM* → *Comptes de service* → créez-en un → *Clés* → **Ajouter une clé JSON**. Enregistrez le fichier sous `certs/google-service-account.json`.
 4. Dans la Wallet Console → *Utilisateurs*, invitez l'e-mail du compte de service (rôle Développeur).
-5. Remplissez `GOOGLE_ISSUER_ID` et `GOOGLE_SERVICE_ACCOUNT_FILE` dans `.env`.
-6. Au début, seuls les comptes de test peuvent ajouter la carte. Demandez l'**accès production** dans la Wallet Console dès que possible : la validation prend du temps.
+5. Remplissez `GOOGLE_ISSUER_ID` et `GOOGLE_SERVICE_ACCOUNT_FILE` dans `.env`. Chez un hébergeur où l'on ne dépose pas de fichier (Hostinger), mettez plutôt le fichier encodé en base64 dans `GOOGLE_SERVICE_ACCOUNT_JSON` (sur Mac : `base64 -i certs/google-service-account.json | pbcopy`).
+6. Vérifiez : `npm run google` dit si Google accepte la clé, l'Issuer ID et l'invitation du compte de service.
+7. Au début, seuls les comptes de test peuvent ajouter la carte. Demandez l'**accès production** dans la Wallet Console dès que possible : la validation prend du temps.
 
 Limite Google : 3 notifications maximum par carte et par 24 h. Les mises à jour de points, elles, ne sont pas limitées.
 
@@ -136,9 +141,14 @@ Au premier démarrage, les migrations créent le rôle limité `akfid_app`. Il f
 | **Brevo** | e-mails (mot de passe oublié, confirmation d'adresse) | gratuit jusqu'à 300 e-mails/jour | `BREVO_API_KEY`, `MAIL_FROM`, `MAIL_FROM_NAME` |
 | **Cloudflare Turnstile** | bloquer les robots sur l'inscription, la connexion et l'inscription des clients | gratuit | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` |
 | **Cloudflare Access** | protéger `/admin` : il faut prouver son identité avant même de voir la page | gratuit jusqu'à 50 personnes | se règle dans Cloudflare (règle sur le chemin `/admin*`), rien dans le code |
+| **Stripe** | abonnements payés par carte ou prélèvement SEPA, factures, relances | pas d'abonnement ; une commission par paiement (tarifs sur stripe.com/fr/pricing) | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PRO`, `TRIAL_DAYS` |
+| **SumUp / Zettle / Square** | points calculés sur le montant payé en caisse | comptes développeur gratuits | voir `.env.example` |
+| Notifications de l'application | alertes du gérant (service Expo) | gratuit | `EXPO_ACCESS_TOKEN` (facultatif) |
 | Surveillance (ex. UptimeRobot) | être prévenu si le site tombe : surveiller `/sante` | gratuit | — |
 
 Sans Brevo, les e-mails ne partent pas : en local, le lien s'affiche dans le terminal. La double vérification devient obligatoire pour les gérants dès que l'adresse est en https (`GERANT_2FA=facultatif` pour la désactiver, déconseillé).
+
+Tant que Stripe n'est pas configuré, rien ne change : pas d'essai limité, le super-admin active les commerces à la main (facture et virement). Les cartes des clients continuent toujours de fonctionner, même quand l'abonnement d'un commerce est arrêté.
 
 Pour tester sur un vrai téléphone sans hébergeur, `cloudflared tunnel --url http://localhost:3010` donne une adresse https temporaire à mettre dans `BASE_URL`. Les cartes installées avec une adresse temporaire ne se mettront plus à jour quand elle change.
 
@@ -146,6 +156,7 @@ Pour tester sur un vrai téléphone sans hébergeur, `cloudflared tunnel --url h
 
 ```
 db/migrations/001_init.sql   tables, verrous par commerce (RLS), droits, fonctions de recherche
+db/migrations/002…004        phase 1 (comptes, admin), phase 2 (chiffrement, offres), phase 3 (abonnements, appli, caisses)
 src/
   server.ts                  démarrage
   app.ts                     assemblage du site
@@ -155,6 +166,10 @@ src/
   repo/                      lecture / écriture en base (commerces, clients, équipe, sessions, audit)
   services/points.ts         ajout de points + propagation vers Apple, Google et la carte web
   services/cards.ts          retrouver une carte par son lien secret
+  services/billing.ts        abonnements Stripe (paiement, messages signés, essai, formule Pro)
+  services/pos.ts            caisses SumUp, Zettle, Square (connexion, paiements, association au client)
+  web/routes/api.ts          API de l'application mobile (jeton, hors ligne)
+  web/routes/webhooks.ts     messages signés de Stripe et des caisses
   wallet/apple.ts            carte Apple, service web Apple, push APNs
   wallet/google.ts           carte Google, mise à jour via l'API
   web/                       pages, formulaires, connexion, en-têtes de sécurité
@@ -162,4 +177,5 @@ src/
 public/                      style et petits scripts du navigateur
 scripts/seed.ts              données de démonstration
 test/                        tests automatiques
+mobile/                      application mobile des commerçants (Expo) : voir mobile/README.md
 ```

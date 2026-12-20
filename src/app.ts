@@ -6,6 +6,8 @@ import { appleRouter } from './wallet/apple.js';
 import { loadSession } from './web/auth.js';
 import { securityHeaders } from './web/security.js';
 import { adminRoutes } from './web/routes/admin.js';
+import { apiRoutes } from './web/routes/api.js';
+import { webhookRoutes } from './web/routes/webhooks.js';
 import { merchantRoutes } from './web/routes/merchant.js';
 import { publicRoutes } from './web/routes/public.js';
 import { messagePage } from './web/views/layout.js';
@@ -23,6 +25,9 @@ export function createApp() {
 
   // Service web appelé par les iPhone (JSON, sans cookie).
   app.use('/apple', appleRouter);
+  // Application mobile des commerçants (JSON, jeton) et messages signés de Stripe et des caisses.
+  app.use('/api/v1', apiRoutes);
+  app.use(webhookRoutes);
 
   app.use(express.urlencoded({ extended: false, limit: '2mb' }));
   app.use(loadSession);

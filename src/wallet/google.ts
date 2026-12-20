@@ -17,9 +17,24 @@ interface ServiceAccount {
   private_key: string;
 }
 
+/** Compte de service : variable GOOGLE_SERVICE_ACCOUNT_JSON (base64 ou JSON brut), sinon le fichier. */
+export function readServiceAccount(): ServiceAccount {
+  const inline = G.serviceAccountJson.trim();
+  const text = inline
+    ? inline.startsWith('{')
+      ? inline
+      : Buffer.from(inline, 'base64').toString('utf8')
+    : fs.readFileSync(G.serviceAccountFile, 'utf8');
+  const parsed = JSON.parse(text) as Partial<ServiceAccount>;
+  if (!parsed.client_email || !parsed.private_key) {
+    throw new Error('Compte de service Google incomplet (client_email ou private_key manquant)');
+  }
+  return { client_email: parsed.client_email, private_key: parsed.private_key };
+}
+
 let serviceAccount: ServiceAccount | undefined;
 const account = (): ServiceAccount => {
-  serviceAccount ??= JSON.parse(fs.readFileSync(G.serviceAccountFile, 'utf8')) as ServiceAccount;
+  serviceAccount ??= readServiceAccount();
   return serviceAccount;
 };
 
@@ -183,4 +198,35 @@ export async function deactivateCustomer(customer: Customer): Promise<void> {
   } catch (error) {
     console.error('[Google Wallet]', (error as Error).message);
   }
+}
+
+/**
+ * Vérifie que Google accepte nos accès : clé du compte de service, API activée,
+ * compte de service invité dans la Wallet Console, Issuer ID correct. Message en français.
+ */
+export async function checkGoogleAccess(): Promise<{ ok: boolean; message: string }> {
+  if (!G.issuerId) return { ok: false, message: 'GOOGLE_ISSUER_ID est vide.' };
+  let email: string;
+  try {
+    email = account().client_email;
+  } catch (error) {
+    return { ok: false, message: `Fichier du compte de service illisible : ${(error as Error).message}` };
+  }
+  try {
+    await accessToken();
+  } catch {
+    return { ok: false, message: `Google refuse la clé du compte de service ${email} (clé supprimée ou fichier abîmé ?).` };
+  }
+  const response = await callApi('GET', `/loyaltyClass?issuerId=${encodeURIComponent(G.issuerId)}&maxResults=1`);
+  if (response.ok) return { ok: true, message: `Connexion à Google Wallet réussie (compte de service ${email}).` };
+  if (response.status === 403) {
+    return {
+      ok: false,
+      message: `Accès refusé : activez « Google Wallet API » dans Google Cloud, et invitez ${email} dans la Wallet Console (Utilisateurs, rôle Développeur).`,
+    };
+  }
+  if (response.status === 404 || response.status === 400) {
+    return { ok: false, message: `Issuer ID ${G.issuerId} inconnu : recopiez-le depuis la Google Pay & Wallet Console.` };
+  }
+  return { ok: false, message: `Google a répondu ${response.status}.` };
 }
